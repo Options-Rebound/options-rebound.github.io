@@ -1,0 +1,26 @@
+{
+  "name": "My list (edit me)",
+  "_how": "Up to 100 tickers. The backtest tests the first 20, 40, 60, 80 and 100. Optional \"weights\": {\"AAPL\": 0.05, ...}.",
+  "tickers": [
+    "AAPL",
+    "MSFT",
+    "NVDA",
+    "AMZN",
+    "GOOGL",
+    "META",
+    "AVGO",
+    "TSLA",
+    "LLY",
+    "JPM",
+    "V",
+    "MA",
+    "COST",
+    "NFLX",
+    "AMD",
+    "CRM",
+    "ADBE",
+    "PLTR",
+    "MU",
+    "ISRG"
+  ]
+}

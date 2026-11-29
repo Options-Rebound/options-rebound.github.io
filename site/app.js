@@ -103,26 +103,27 @@ async function renderBoard() {
   const tname = state.target === "ath" ? "back to ATH" : pct(state.target);
   $("#boardTable").innerHTML = `<thead><tr><th></th><th class="l">Stock</th><th class="l">1 year</th><th>Below ATH</th><th>Beta</th><th class="l">Best call</th><th>Cost</th>
       <th title="Discount vs what this call would cost if the stock were at its all-time high today">Beaten down</th>
-      <th>If halfway</th><th>If ${esc(tname)}</th><th>If flat</th><th>If -10%</th><th>Stock alone</th></tr></thead><tbody>` +
+      <th>If halfway</th><th>If ${esc(tname)}</th><th>If flat</th><th>If -10%</th><th>Stock alone</th>
+      <th title="What this stock did 6 and 12 months after past setups like today's (same distance below its high, same trend, same market fear). Historical odds, not a forecast.">History 6 / 12 mo</th></tr></thead><tbody>` +
     rows.map(({ s, best: b, near, ch }, i) => {
       const divider = near && (i === 0 || !rows[i - 1].near)
-        ? `<tr class="divider"><td colspan="13">Near their all-time highs (within 10%): a big move here would be a breakout, not a rebound</td></tr>` : "";
+        ? `<tr class="divider"><td colspan="14">Near their all-time highs (within 10%): a big move here would be a breakout, not a rebound</td></tr>` : "";
       return divider + rowHtml(s, b, ch);
     }).join("") + "</tbody>";
   function rowHtml(s, b, ch) {
       const sp = `<td class="sp">${spark(ch?.chart?.slice(-130), s.ath)}</td>`;
       const move = targetPrice(s, state.target) / s.price - 1;
       if (!b) return `<tr><td></td><td class="l"><span class="tk">${s.ticker}</span><span class="sub">${esc(s.name)}</span></td>${sp}<td class="down">${pct(s.below_ath)}</td>
-        <td>${s.beta ?? "—"}</td><td class="l muted" colspan="8">No call fits these settings (try a bigger budget, a shorter window or another ranking)</td></tr>`;
+        <td>${s.beta ?? "—"}</td><td class="l muted" colspan="9">No call fits these settings (try a bigger budget, a shorter window or another ranking)</td></tr>`;
       const on = state.picks.some((p) => p.s.ticker === s.ticker);
       return `<tr class="click" data-t="${s.ticker}"><td><input type="checkbox" data-pick="${s.ticker}" ${on ? "checked" : ""} aria-label="Plan a play with ${s.ticker}"></td>
         <td class="l"><span class="tk">${s.ticker}</span>${state.own?.[s.ticker] ? `<span class="own" title="Already in your portfolio: a call adds to this exposure">own ${pctPlain(state.own[s.ticker])}</span>` : ""}<span class="sub">${esc(s.name)}</span></td>${sp}
         <td class="down">${pct(s.below_ath)}</td><td>${s.beta ?? "—"}</td>
-        <td class="l">$${b.K} call<span class="sub">${b.exp} · ${Math.round(b.dte)} days</span></td>
+        <td class="l">$${b.K} call<span class="sub">${b.exp} · ${Math.round(b.dte)} days</span>${optChips(s, b)}</td>
         <td>${fmt$(b.cost * 100)}</td><td>${pct(-b.beaten)}</td>
         <td><span class="pill ${cls(b.half - 1)}">${mult(b.half)}</span><span class="sub" title="Chance the stock is at least halfway there by the end of the window">${Math.round(b.pHalf * 100)}% chance</span></td><td><span class="pill ${cls(b.full - 1)}">${mult(b.full)}</span></td>
         <td class="${cls(b.flat)}">${pct(b.flat)}</td><td class="${cls(b.dip)}">${pct(b.dip)}</td>
-        <td class="muted">${pct(move)}</td></tr>`;
+        <td class="muted">${pct(move)}</td>${histCell(s)}</tr>`;
   }
   // keep the picks in sync with the current scenario
   state.picks = state.picks.map((p) => rows.find((r) => r.s.ticker === p.s.ticker)?.best).filter(Boolean);
@@ -222,6 +223,27 @@ function renderPlay() {
         If nothing happens for ${state.horizon} days, the options lose <b class="down">${fmt$(Math.abs(flatO))}</b> to time decay; the stocks would be about even.</div>
     </div><table><thead><tr><th class="l">Over ${state.horizon} days</th><th>Options</th><th>Same $ in stock</th></tr></thead><tbody>${rows}</tbody></table>
     <p class="note">Concentrated plays only make sense with money you can afford to lose entirely. Rebounds that come late or small can still take an option to $0.</p>`;
+}
+
+// option price vs history, and earnings before expiry (chips under the best call)
+function optChips(s, b) {
+  const out = [], p = s.iv_rank ?? s.iv_pct;
+  const basis = s.iv_rank != null ? "its own logged implied volatility" : "its realized volatility over 2 years";
+  if (p != null && (p < 0.3 || p > 0.7))
+    out.push(`<span class="chip ${p < 0.3 ? "up" : "down"}" title="Today's option implied volatility sits at the ${Math.round(p * 100)}th percentile of ${basis}">Options ${p < 0.3 ? "cheap" : "pricey"}</span>`);
+  const e = s.earn;
+  if (e?.next && e.days >= 0 && (!b || e.next <= b.exp)) {
+    const t = `Reports ${e.next}${e.typical ? ` · usual earnings-day move ±${(e.typical * 100).toFixed(1)}%` : ""}${e.implied != null ? ` · options price ±${(e.implied * 100).toFixed(1)}%` : ""}`;
+    out.push(`<span class="chip${e.read === "rich" ? " down" : e.read === "cheap" ? " up" : ""}" title="${esc(t)}">Earnings in ${e.days} d${e.read ? " · " + e.read : ""}</span>`);
+  }
+  return out.length ? `<span class="chips">${out.join("")}</span>` : "";
+}
+function histCell(s) {
+  const h = s.hist;
+  if (!h) return `<td class="muted" title="Under 3 years of prices or too few similar past setups">—</td>`;
+  return `<td title="${h.episodes} similar past episodes · ${h.confidence} confidence · rose ${Math.round(h.up6 * 100)}% of the time over 6 months">
+    <span class="${cls(h.m6)}">${pct(h.m6, 0)}</span> / <span class="${cls(h.m12)}">${h.m12 == null ? "—" : pct(h.m12, 0)}</span>
+    <span class="sub">${Math.round(h.up6 * 100)}% rose · ${h.confidence}</span></td>`;
 }
 
 // ---------------------------------------------------------------- market
@@ -353,6 +375,40 @@ document.addEventListener("click", (e) => {
 const pctS = (v, d = 1) => (v == null ? "—" : pct(v, d));
 const share = (v) => (v == null ? "—" : Math.round(v * 100) + "%");
 const CONF = { high: "High confidence", medium: "Medium confidence", low: "Low confidence" };
+function trackRecord(bt) {
+  if (!bt?.summary) return "";
+  const S = bt.summary, name = { buy: "“Buying zone”", hold: "“Hold”", wait: "“Be patient”", all: "Every week" };
+  const rows = ["buy", "hold", "wait", "all"].map((k) => { const x = S[k]; return x ? `<tr><td class="l">${name[k]}</td><td>${x.weeks}</td>
+      <td class="${cls(x.m12)}">${pctS(x.m12)}</td><td>${share(x.up12)}</td></tr>` : ""; }).join("");
+  const worse = S.buy?.m12 != null && S.all?.m12 != null && S.buy.m12 < S.all.m12;
+  return `<details class="track"><summary>Track record of this verdict since ${bt.from?.slice(0, 4)} ${worse ? '<span class="chip down">weak</span>' : ""}</summary>
+    <table class="hist__odds"><thead><tr><th class="l">When it said</th><th>Weeks</th><th>S&amp;P 12 mo later</th><th>Rose</th></tr></thead><tbody>${rows}</tbody></table>
+    <p class="muted small">Replayed every week using only data known at the time. ${worse
+      ? "Its “buying zone” calls did <b>worse</b> than an average week: the matching describes the present well but has not timed the market. Treat the verdict as context, not a signal; staying invested has beaten it."
+      : "Its calls have lined up with what followed, but past performance doesn't guarantee future results."}</p></details>`;
+}
+function renderLights(lights) {
+  const el = $("#lights");
+  if (!lights?.length) { el.hidden = true; return; }
+  el.hidden = false;
+  const word = { green: "Calm", amber: "Watch", red: "Warning" };
+  el.innerHTML = lights.map((l) => `<div class="tile light ${esc(l.level)}"><span class="k"><i class="lamp"></i>${esc(l.name)}</span>
+      <span class="v" style="font-size:20px">${word[l.level] || ""}</span><span class="s">${esc(l.value)}</span><span class="s">${esc(l.why)}</span></div>`).join("");
+}
+function renderScorecard(card) {
+  const el = $("#scorecard");
+  if (!card) { el.hidden = true; return; }
+  el.hidden = false;
+  const verdictWord = { buy: "Buying zone", hold: "Hold", wait: "Be patient" };
+  const rows = card.results.map((r) => `<tr><td class="l">${r.date}</td><td class="l">${verdictWord[r.verdict] || "—"}</td>
+      <td class="l">${r.tickers.map(esc).join(", ") || "—"}</td><td class="${cls(r.spx)}">${pctS(r.spx)}</td>
+      <td class="${cls(r.top)}">${pctS(r.top)}</td><td class="${cls((r.top ?? 0) - r.spx)}">${r.top == null ? "—" : pct(r.top - r.spx, 1)}</td></tr>`).join("");
+  const a = card.after_30d;
+  el.innerHTML = `<div class="card__head"><h2>Live scorecard</h2><span class="muted small">Each day's verdict and top 5 are logged (since ${card.since}) and measured against what happened next</span></div>
+    ${a.calls ? `<p>After 30+ days, the top 5 beat the S&amp;P 500 in <b>${share(a.beat_spx)}</b> of ${a.calls} logged days, by <b class="${cls(a.avg_edge)}">${pct(a.avg_edge, 1)}</b> on average.</p>`
+      : `<p class="muted">The first results appear once logged calls are 30 days old. It builds up automatically.</p>`}
+    ${rows ? `<div class="tablewrap"><table><thead><tr><th class="l">Logged</th><th class="l">Verdict</th><th class="l">Top 5</th><th>S&amp;P since</th><th>Top 5 since</th><th>Edge</th></tr></thead><tbody>${rows}</tbody></table></div>` : ""}`;
+}
 async function renderHistory() {
   if (!state.hist) {
     try { state.hist = await getJSON("data/history.json"); } catch (e) { return; }
@@ -371,7 +427,10 @@ async function renderHistory() {
       <tbody>${row("1m", "1 month later")}${row("3m", "3 months")}${row("6m", "6 months")}${row("12m", "12 months")}</tbody></table>
     <p class="muted small">Before recovering, it typically dipped another <b class="down">${pctS(m.further_drop_3m?.median)}</b>
       within 3 months (bad case ${pctS(m.further_drop_3m?.bad)}). Each past episode counts once.
-      <a href="#/market" data-scroll="histDetail">See the episodes</a></p>`;
+      <a href="#/market" data-scroll="histDetail">See the episodes</a></p>
+    ${trackRecord(state.hist.backtest)}`;
+  renderLights(state.hist.lights);
+  renderScorecard(state.hist.scorecard);
 
   const d = $("#histDetail"); d.hidden = false;
   const eps = m.episodes.map((e) => `<tr><td class="l">${e.date}</td><td class="l">${e.name ? esc(e.name) : '<span class="muted">—</span>'}</td>
@@ -399,10 +458,10 @@ async function renderHistory() {
     if (lev(o.ticker)) flags.push(`<span class="flag">Leveraged ETF</span>`);
     o.bad_news.forEach((b) => flags.push(`<a class="flag bad" href="${safeUrl(b.url)}" target="_blank" rel="noopener noreferrer" title="${esc(b.title)}">Negative news</a>`));
     return `<tr class="click" data-t="${esc(o.ticker)}"><td class="l"><b>${i + 1}. ${esc(o.ticker)}</b></td><td class="down">${pct(o.dd, 0)}</td>
-      <td class="${cls(o.m3?.median)}">${pctS(o.m3?.median)}</td><td class="${cls(o.m6.median)}"><b>${pctS(o.m6.median)}</b></td><td>${share(o.m6.up)}</td>
+      <td class="${cls(o.m3?.median)}">${pctS(o.m3?.median)}</td><td class="${cls(o.m6.median)}"><b>${pctS(o.m6.median)}</b></td><td class="${cls(o.m12?.median)}">${pctS(o.m12?.median)}</td><td>${share(o.m6.up)}</td>
       <td class="${cls(o.m6.bad)}">${pctS(o.m6.bad)}</td><td>${o.episodes} · ${o.confidence}</td><td class="l">${flags.join(" ")}</td></tr>`; }).join("");
   sp.innerHTML = `<div class="card__head"><h2>Top 5 setups from history</h2><span class="muted small">Your stocks ranked by what they did in the 6 months after setups like today's (same distance below their high, same trend, same market fear)</span></div>
-    ${st.top.length ? `<div class="tablewrap"><table><thead><tr><th class="l">Stock</th><th>Below high</th><th>3 mo later</th><th>6 mo later</th><th>Rose</th><th>Bad case</th><th>Episodes</th><th class="l">Watch out</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    ${st.top.length ? `<div class="tablewrap"><table><thead><tr><th class="l">Stock</th><th>Below high</th><th>3 mo later</th><th>6 mo later</th><th>12 mo later</th><th>Rose (6 mo)</th><th>Bad case (6 mo)</th><th>Episodes</th><th class="l">Watch out</th></tr></thead><tbody>${rows}</tbody></table></div>`
       : `<p class="muted">No stock has a strong enough historical pattern right now.</p>`}
     <p class="note">"Bad case" = the worst 10% of past outcomes. Ranked by typical 6-month result × how often it rose; needs at least 4 separate past episodes and 60% of them rising.
       ${st.too_young.length ? `Too new to judge (under 3 years of prices): ${st.too_young.map(esc).join(", ")}.` : ""} Click a row to see its options. Historical odds, not a forecast.</p>`;
@@ -697,6 +756,82 @@ function renderPortfolio() {
     `${pf.assets.length} stocks considered${pf.dropped.length ? ` (${pf.dropped.join(", ")} skipped: not enough price history)` : ""}. Estimates, not investment advice.`;
 }
 
+// ---------------------------------------------------------------- backtest
+const btState = { list: "holdings", size: null, hold: "max_sharpe" };
+const SERIES = ["#c9a24b", "#5b8def", "#3fb68b", "#e0795b", "#9b7be0", "#d9b23f", "#4cc3d9", "#d96fa8", "#8fbf3f"];
+const METRICS = [                                       // [key, label, format, better: 1 higher, -1 lower, 0 neither]
+  ["ann_return", "Annual return", "pct", 1], ["volatility", "Volatility", "pct", -1], ["sharpe", "Sharpe ratio", "num", 1],
+  ["sortino", "Sortino ratio", "num", 1], ["calmar", "Calmar ratio", "num", 1], ["max_drawdown", "Max drawdown", "pct", 1],
+  ["var95", "VaR 95% (daily)", "pct", -1], ["cvar95", "CVaR 95% (daily)", "pct", -1], ["beta", "Beta vs S&P 500", "num", 0],
+  ["alpha", "Alpha (annual)", "pct", 1], ["hhi", "HHI (concentration)", "num", 0], ["eff_n", "Effective N (1/HHI)", "num", 0],
+  ["omega", "Omega ratio", "num", 1], ["pain_ratio", "Pain ratio", "num", 1], ["skew", "Skewness", "num", 1],
+  ["excess_kurtosis", "Excess kurtosis", "num", -1], ["turnover", "Turnover (per year)", "pct", -1],
+];
+const fmtM = (v, f) => (v == null ? "—" : f === "pct" ? (v * 100).toFixed(1) + "%" : v.toFixed(2));
+async function renderBacktest() {
+  if (!state.bt) {
+    try { state.bt = await getJSON("data/backtest.json"); }
+    catch (e) { $("#btBody").innerHTML = `<div class="card empty">The backtest isn't available yet. It runs once a day; check back after the next update.</div>`; return; }
+  }
+  const lists = state.bt.lists.filter((l) => Object.keys(l.results).length);
+  if (!lists.length) { $("#btBody").innerHTML = `<div class="card empty">No list has enough price history to test yet.</div>`; return; }
+  if (!lists.some((l) => l.id === btState.list)) btState.list = lists[0].id;
+  const L = lists.find((l) => l.id === btState.list);
+  const sizes = Object.keys(L.results).map(Number).sort((a, b) => a - b);
+  if (!sizes.includes(btState.size)) btState.size = sizes[0];
+  $("#btList").innerHTML = lists.map((l) => `<option value="${esc(l.id)}" ${l.id === L.id ? "selected" : ""}>${esc(l.name)} (${l.n})</option>`).join("");
+  $("#btSize").innerHTML = sizes.map((n) => `<button data-v="${n}" class="${n === btState.size ? "on" : ""}">${n}</button>`).join("");
+  $("#btEdit").href = `https://github.com/${REPO}/edit/main/portfolios/my-list.json`;
+  const R = L.results[String(btState.size)], c = colors();
+  const keys = Object.keys(R.strategies);
+  const cols = [...keys.map((k) => ({ k, ...R.strategies[k] })), { k: "spy", ...R.spy }];
+  const best = {};
+  for (const [m, , , dir] of METRICS) {
+    if (!dir) continue;
+    const vals = cols.filter((x) => x.k !== "spy").map((x) => x.metrics[m]).filter((v) => v != null);
+    if (vals.length) best[m] = dir > 0 ? Math.max(...vals) : Math.min(...vals);
+  }
+  const table = `<table class="bt"><thead><tr><th class="l">Metric</th>${cols.map((x, i) => `<th><i class="dot-s" style="background:${x.k === "spy" ? c.silver : SERIES[i % SERIES.length]}"></i>${esc(x.label)}</th>`).join("")}</tr></thead><tbody>` +
+    METRICS.map(([m, label, f]) => `<tr><td class="l">${label}</td>${cols.map((x) => { const v = x.metrics[m];
+      return `<td class="${x.k !== "spy" && v != null && v === best[m] ? "best" : ""}">${fmtM(v, f)}</td>`; }).join("")}</tr>`).join("") + "</tbody></table>";
+  if (!R.strategies[btState.hold]) btState.hold = keys[0];
+  const H = R.strategies[btState.hold];
+  const hold = (H.today || []).map(([t, w]) => `<div class="hold"><span class="tk">${esc(t)}</span><span class="bar"><i style="width:${Math.min(100, w * 400)}%"></i></span><b>${(w * 100).toFixed(1)}%</b></div>`).join("");
+  $("#btBody").innerHTML = `
+    <div class="card"><div class="card__head"><h2>$10,000 invested ${R.from}</h2><span class="muted small">Walk-forward: re-optimized every quarter using only the previous 2 years, trading costs included</span></div>
+      <div class="chart tall"><canvas id="btGrowth"></canvas></div></div>
+    <div class="grid2">
+      <div class="card"><div class="card__head"><h2>Drawdowns</h2><span class="muted small">How far each strategy fell from its previous high</span></div><div class="chart"><canvas id="btDD"></canvas></div></div>
+      <div class="card"><div class="card__head"><h2>What it would hold today</h2>
+        <select id="btHold" aria-label="Strategy" style="margin-left:auto">${keys.map((k) => `<option value="${k}" ${k === btState.hold ? "selected" : ""}>${esc(R.strategies[k].label)}</option>`).join("")}</select></div>
+        <div class="holds">${hold || '<p class="muted">—</p>'}</div>
+        <p class="note">${H.names_today ?? "—"} stocks above 0.5% · from the latest 2 years of prices · caps ${Math.round(Math.min(0.25, Math.max(0.05, 3 / btState.size)) * 100)}% per stock</p></div>
+    </div>
+    <div class="card"><div class="card__head"><h2>Every metric, out of sample</h2><span class="muted small">${R.from} to ${R.to} · gold = best strategy on that row · risk-free ${(R.rf * 100).toFixed(1)}%</span></div>
+      <div class="tablewrap">${table}</div></div>
+    <p class="note">Each quarter every strategy chooses weights from the previous 2 years only, then holds them (letting them drift) until the next quarter; 0.10% of traded value is charged as cost.
+      Expected returns blend each stock's history with what its beta implies, so optimizers don't just chase recent winners. Stocks join once they have a year of prices.
+      <b>Hindsight warning:</b> a list chosen today is full of stocks that already did well, so every strategy on it looks better than it could have in real time; compare strategies with each other more than with the S&amp;P 500.
+      "Monte Carlo (resampled)" averages the max-Sharpe weights from 20–40 randomly resampled versions of each 2-year window: steadier and more diversified, though not a way to beat the market by itself.
+      ${L.missing.length ? `Not found on Yahoo: ${L.missing.map(esc).join(", ")}. ` : ""}Equal weight often wins out of sample: optimizers lean on estimates that change.
+      Past results don't guarantee future ones. Not investment advice.</p>`;
+  const lab = R.dates;
+  lineChart("btGrowth", lab, cols.map((x, i) => ({ label: x.label, data: x.curve, borderColor: x.k === "spy" ? c.silver : SERIES[i % SERIES.length],
+    borderDash: x.k === "spy" ? [5, 4] : [], pointRadius: 0, borderWidth: x.k === btState.hold ? 2.6 : 1.5, tension: 0.15 })),
+    { y: { type: "logarithmic" }, yfmt: (v) => "$" + Math.round(v).toLocaleString() });
+  const dd = (curve) => { let hi = -Infinity; return curve.map((v) => { hi = Math.max(hi, v); return +((v / hi - 1) * 100).toFixed(1); }); };
+  lineChart("btDD", lab, cols.map((x, i) => ({ label: x.label, data: dd(x.curve), borderColor: x.k === "spy" ? c.silver : SERIES[i % SERIES.length],
+    borderDash: x.k === "spy" ? [5, 4] : [], pointRadius: 0, borderWidth: 1.2, tension: 0.15 })), { yfmt: (v) => v + "%" });
+}
+document.addEventListener("change", (e) => {
+  if (e.target.id === "btList") { btState.list = e.target.value; btState.size = null; renderBacktest(); }
+  if (e.target.id === "btHold") { btState.hold = e.target.value; renderBacktest(); }
+});
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("#btSize button");
+  if (b) { btState.size = +b.dataset.v; renderBacktest(); }
+});
+
 // ---------------------------------------------------------------- news
 const newsState = { t: "", level: "important", tone: "any" };
 const IMPORTANT = 3, BIG = 5;
@@ -712,7 +847,7 @@ function dayLabel(iso) {
 const safeUrl = (u) => (/^https:\/\//.test(u) ? esc(u) : "#");
 function newsItem(i) {
   const tone = i.sentiment > 0 ? "pos" : i.sentiment < 0 ? "neg" : "";
-  const chips = i.tickers.map((t) => `<button class="tk${i.moving.includes(t) ? " hot" : ""}" data-newst="${esc(t)}">${t === "Market" ? "Market" : esc(t)}</button>`).join("");
+  const chips = i.tickers.map((t) => `<button class="ntk${i.moving.includes(t) ? " hot" : ""}" data-newst="${esc(t)}">${t === "Market" ? "Market" : esc(t)}</button>`).join("");
   const badge = i.score >= BIG ? `<span class="imp big">Big</span>` : i.score >= IMPORTANT ? `<span class="imp">Market-moving</span>` : "";
   return `<article class="news ${tone}">
     <div class="news__meta">${chips}${badge}${i.tags.map((g) => `<span class="tag">${esc(g)}</span>`).join("")}</div>
@@ -737,7 +872,7 @@ async function renderNews(force) {
   const top = (t) => items.filter((i) => i.tickers.includes(t) && i.score >= IMPORTANT && Date.now() - new Date(i.time) < 864e5 * 1.5).sort((a, b) => b.score - a.score)[0];
   mv.innerHTML = `<div class="card__head"><h2>Moving unusually today</h2><span class="muted small">Stocks moving more than 2× their typical daily move (last 3 months), with their top story</span></div>` +
     (n.moving.length ? `<div class="movers">${n.moving.map((m) => { const s = top(m.ticker); return `<div class="mover">
-        <div><button class="tk hot" data-newst="${esc(m.ticker)}">${esc(m.ticker)}</button> <b class="${cls(m.chg)}">${pct(m.chg, 1)}</b>
+        <div><button class="ntk hot" data-newst="${esc(m.ticker)}">${esc(m.ticker)}</button> <b class="${cls(m.chg)}">${pct(m.chg, 1)}</b>
           <span class="muted small">${Math.abs(m.z).toFixed(1)}× a usual day</span></div>
         ${s ? `<a href="${safeUrl(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a>` : `<span class="muted small">No market-moving headline yet · <a href="#/news" data-newst="${esc(m.ticker)}">all ${esc(m.ticker)} stories</a></span>`}</div>`; }).join("")}</div>`
       : `<p class="muted">None of your stocks is moving unusually right now.</p>`);
@@ -773,11 +908,12 @@ function show(tab) {
 }
 function route() {
   const [, tab = "board", arg] = location.hash.split("/");
-  show(["board", "explore", "portfolio", "market", "news"].includes(tab) ? tab : "board");
+  show(["board", "explore", "portfolio", "market", "news", "backtest"].includes(tab) ? tab : "board");
   if (tab === "portfolio") renderPortfolio();
   if (tab === "explore") openTicker(arg || ex.t || "");
   if (tab === "market") renderMarket();
   if (tab === "news") renderNews();
+  if (tab === "backtest") renderBacktest();
 }
 function seg(id, key, cb) {
   $$(`#${id} button`).forEach((b) => (b.onclick = () => {
@@ -808,7 +944,8 @@ async function checkForNewData() {
     if (tab === "market") renderMarket();
     if (tab === "portfolio") renderPortfolio();
     if (tab === "news") renderNews(true); else state.news = null;
-    state.hist = null; if (tab === "market") renderHistory();     // fresh headlines next time the tab opens
+    state.hist = null; if (tab === "market") renderHistory();
+    state.bt = null; if (tab === "backtest") renderBacktest();     // fresh headlines next time the tab opens
   } catch (e) { /* offline or mid-deploy: try again next time */ }
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden && state.index) { showFreshness(); checkForNewData(); } });

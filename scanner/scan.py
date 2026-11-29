@@ -6,6 +6,8 @@
 For every ticker in watchlist/ (one file per ticker), it saves:
   data/chains/<T>.json   every expiration's calls and puts (strike, bid, ask, last, IV, open interest, volume)
   data/index.json        one summary line per stock (price, all-time high, beta, volatility, put/call ratios)
+  data/earnings.json     next report, usual earnings-day move vs the move options price in (see earnings.py)
+  data/log.json          daily log of verdicts, top 5 and option IVs (feeds the live scorecard and true IV rank)
   data/history.json      what happened after past moments like today (market verdict + top 5 setups, see history.py)
   data/news.json         recent headlines for the watchlist, scored for impact (see news.py)
   data/market.json       VIX, S&P 500 distance from its high, market put/call ratio (+ a short history),
@@ -28,10 +30,12 @@ from datetime import date, datetime, timezone
 import numpy as np
 import yfinance as yf
 
+import earnings
 import history
 import news
 
 STOCK_CLOSES = {}                                            # full price history per stock, reused by history.py
+STOCK_CHAINS = {}                                            # option chains per stock, reused by earnings.py
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TICKER_WORKERS = int(os.environ.get("TICKER_WORKERS", 6))   # stocks fetched at once
 CHAIN_WORKERS = int(os.environ.get("CHAIN_WORKERS", 4))     # expirations fetched at once per stock
@@ -145,6 +149,10 @@ def scan_ticker(ticker, spy_closes):
             if ivs:
                 atm_iv = sum(ivs) / len(ivs)
                 break
+    STOCK_CHAINS[ticker] = chains
+    # option prices vs history: where today's implied vol sits among the stock's 30-day realized vol over 2 years
+    rv = (rets.rolling(21).std() * math.sqrt(252)).iloc[-504:].dropna()
+    iv_pct = float((rv < atm_iv).mean()) if atm_iv and len(rv) > 100 else None
     try:
         name = str(t.info.get("shortName") or ticker)[:80]
     except Exception:
@@ -155,6 +163,7 @@ def scan_ticker(ticker, spy_closes):
         "beta": r(adj_beta, 2), "beta_raw": r(raw_beta, 2), "hv": r(hv, 4), "hv30": r(hv30, 4), "atm_iv": r(atm_iv, 4),
         "pc_volume": r(pv / cv, 2) if cv else None, "pc_oi": r(po / co, 2) if co else None,
         "chg_1d": r(chg_1d, 4), "move_z": r(move_z, 1),
+        "iv_pct": r(iv_pct, 3), "iv_vs_hv": r(atm_iv / hv30, 2) if atm_iv and hv30 else None,
         "expirations": len(chains), "contracts": sum(len(c["calls"]) + len(c["puts"]) for c in chains.values()),
     }
     detail = {**summary, "chart": chart, "chains": chains}
@@ -314,29 +323,66 @@ def main():
 
         mkt = mkt_future.result()
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    with open(os.path.join(a.out, "index.json"), "w") as f:
-        json.dump({"updated": stamp, "stocks": sorted(summaries, key=lambda s: s["below_ath"]), "failed": failed,
-                   "seconds": round(time.time() - t0)}, f, separators=(",", ":"))
-    with open(os.path.join(a.out, "market.json"), "w") as f:
-        json.dump({"updated": stamp, **mkt}, f, separators=(",", ":"))
+    today = date.today().isoformat()
+
+    def save(name, obj):
+        with open(os.path.join(a.out, name), "w") as f:
+            json.dump(obj, f, separators=(",", ":"))
+
+    save("market.json", {"updated": stamp, **mkt})
+    prices = {s_["ticker"]: s_["price"] for s_ in summaries}
     try:                                                    # headlines are a bonus: never let them stop an update
         nws = news.build(summaries, news.previous(a.site_url))
-        with open(os.path.join(a.out, "news.json"), "w") as f:
-            json.dump({"updated": stamp, **nws}, f, separators=(",", ":"))
+        save("news.json", {"updated": stamp, **nws})
         print(f"news: {len(nws['items'])} stories, {sum(i['score'] >= 3 for i in nws['items'])} important, "
               f"{len(nws['moving'])} stocks moving unusually")
     except Exception as e:
         print("  news skipped:", type(e).__name__, e, file=sys.stderr)
         nws = {"items": []}
+    try:                                                    # earnings check (report dates fetched once a day)
+        earn = earnings.build([s_["ticker"] for s_ in summaries], STOCK_CLOSES, STOCK_CHAINS, prices,
+                              earnings.previous(a.site_url))
+        save("earnings.json", {"updated": stamp, **earn})
+        for s_ in summaries:
+            e = earn["stocks"].get(s_["ticker"])
+            if e:
+                s_["earn"] = {k: e.get(k) for k in ("next", "days", "typical", "implied", "read")}
+        print(f"earnings: {len(earn['stocks'])} stocks, {sum(1 for e in earn['stocks'].values() if (e.get('days') or 99) <= 30)} reporting within 30 days")
+    except Exception as e:
+        print("  earnings skipped:", type(e).__name__, e, file=sys.stderr)
+        earn = {"stocks": {}}
     try:                                                    # history check: a bonus too, never fatal
-        hm = history.market(closes)
-        hs = history.stocks(STOCK_CLOSES, closes("^VIX", "max"), nws["items"])
-        with open(os.path.join(a.out, "history.json"), "w") as f:
-            json.dump({"updated": stamp, "market": hm, "stocks": hs}, f, separators=(",", ":"))
-        print(f"history: {hm['verdict_text']} ({hm['n_episodes']} past episodes like today); "
-              f"top setups {[o['ticker'] for o in hs['top']]}")
+        prev = history.previous(a.site_url)
+        df, feat = history.market_frame(closes)
+        hm = history.market(df, feat)
+        bt = prev.get("backtest") if isinstance(prev.get("backtest"), dict) else None
+        if not bt or bt.get("date") != today:               # the replay changes at most once a day
+            bt = {"date": today, **history.backtest_verdicts(df, feat)}
+        lights = history.warning_lights(closes)
+        hs = history.stocks(STOCK_CLOSES, df["vix"], nws["items"], earn["stocks"])      # VIX already downloaded
+        prev_log = []
+        try:
+            with urllib.request.urlopen(a.site_url.rstrip("/") + "/data/log.json", timeout=20) as f:
+                prev_log = json.load(f).get("log", [])
+        except Exception:
+            pass
+        ivs = {s_["ticker"]: s_.get("atm_iv") for s_ in summaries}
+        log, card = history.scorecard(prev_log, hm["verdict"], hm["today"]["spx"], hs["top"], prices, ivs)
+        save("log.json", {"updated": stamp, "log": log})
+        ranks = history.iv_rank(log, ivs)
+        for s_ in summaries:
+            o = hs["all"].get(s_["ticker"])
+            if o:
+                s_["hist"] = o
+            if s_["ticker"] in ranks:
+                s_["iv_rank"] = ranks[s_["ticker"]]
+        save("history.json", {"updated": stamp, "market": hm, "lights": lights, "backtest": bt, "scorecard": card, "stocks": hs})
+        print(f"history: {hm['verdict_text']} ({hm['n_episodes']} past episodes like today); top setups {[o['ticker'] for o in hs['top']]}; "
+              f"lights {[(l['name'], l['level']) for l in lights]}")
     except Exception as e:
         print("  history check skipped:", type(e).__name__, e, file=sys.stderr)
+    save("index.json", {"updated": stamp, "stocks": sorted(summaries, key=lambda s_: s_["below_ath"]), "failed": failed,
+                        "seconds": round(time.time() - t0)})      # written last: the page polls it to spot a new update
     print(f"{len(summaries)} stocks, {len(failed)} failed, {time.time() - t0:.0f}s")
     return 0 if summaries else 1
 

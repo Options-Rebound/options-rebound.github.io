@@ -36,6 +36,7 @@
       <a href="#/portfolio" data-tab="portfolio">Portfolio</a>
       <a href="#/market" data-tab="market">Market</a>
       <a href="#/news" data-tab="news">News</a>
+      <a href="#/backtest" data-tab="backtest">Backtest</a>
     </nav>
     <span class="updated"><span class="dot" id="dot"></span><span id="updated"></span></span>
   </div>
@@ -129,12 +130,25 @@
       </div>
       <div class="card fill"><div class="card__head"><h2>How far each stock is from its all-time high</h2></div><div class="chart"><canvas id="ddChart"></canvas></div></div>
     </div>
+    <div class="tiles t4" id="lights" hidden></div>
     <div class="card" id="histDetail" hidden></div>
     <div class="card" id="setups" hidden></div>
+    <div class="card" id="scorecard" hidden></div>
     <div class="card" id="pcHistCard" hidden><div class="card__head"><h2>Market put/call ratio and VIX, day by day</h2><span class="muted small">Builds up as the site keeps running</span></div><div class="chart short"><canvas id="pcHist"></canvas></div></div>
     <div class="card"><div class="card__head"><h2>Put/call ratio by stock</h2><span class="muted small">Above 1: more puts than calls traded (fear or hedging). Below 0.7: calls dominate (optimism).</span></div>
       <div class="tablewrap"><table id="pcTable"></table></div></div>
   </section>
+  <!-- ======================= BACKTEST ======================= -->
+  <section id="backtest" class="view" hidden>
+    <div class="card controls">
+      <div class="ctl"><label>List</label><select id="btList" aria-label="List"></select></div>
+      <div class="ctl"><label>Stocks tested</label><div class="seg" id="btSize"></div></div>
+      <div class="ctl" style="margin-left:auto"><label>Your own lists</label>
+        <a class="btn btn--ghost" id="btEdit" target="_blank" rel="noopener noreferrer">Edit my list on GitHub</a></div>
+    </div>
+    <div id="btBody"><div class="card empty">Loading the backtest…</div></div>
+  </section>
+
   <!-- ======================= NEWS ======================= -->
   <section id="news" class="view" hidden>
     <div class="card" id="moving"></div>
