@@ -59,12 +59,18 @@ or create a file here on GitHub. Tickers that don't exist or have no options are
 
 ## Run it on your computer
 ```
-pip install -r scanner/requirements.txt
+pip install --require-hashes -r scanner/requirements.txt
 python scanner/scan.py
 python -m http.server --directory site 8000   # open http://localhost:8000
 ```
 
 Prices are about 15 minutes delayed (Yahoo Finance). Model estimates, not investment advice.
+
+## Dependencies
+`scanner/requirements.in` lists the packages the scanner uses; `scanner/requirements.txt` is the lock: every package
+(including the ones they pull in) at an exact version with its sha256 hashes, so a tampered or swapped download is
+refused. GitHub installs prebuilt wheels only with `--require-hashes`. After editing `requirements.in`, run
+`tools/lock-deps.sh` (needs Python 3.12); Dependabot refreshes the lock in its weekly pull requests.
 
 ## Share
 

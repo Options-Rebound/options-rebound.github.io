@@ -4,6 +4,6 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
-  - package-ecosystem: pip
+  - package-ecosystem: pip          # requirements.in → requirements.txt (pip-compile lock with hashes, regenerated)
     directory: /scanner
     schedule: { interval: weekly }
