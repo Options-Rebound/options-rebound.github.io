@@ -18,10 +18,16 @@ maximum Sortino, minimum CVaR (exact linear program), maximum Calmar, and Monte 
 averaged; steadier and more diversified than trusting one history). Benchmark: S&P 500 (SPY).
 The heavy part runs in parallel processes (one per list size); it reruns once a day or when a list changes.
 """
-import hashlib
-import math
-import json
 import os
+
+# one math thread per worker process: the processes already use every core, and letting each also start its own
+# BLAS threads oversubscribes the CPU (measured on GitHub's 4-core runners). Must be set before numpy loads.
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
+    os.environ.setdefault(_v, "1")
+
+import hashlib  # noqa: E402
+import json  # noqa: E402
+import math  # noqa: E402
 import re
 import sys
 import time
@@ -34,6 +40,7 @@ import pandas as pd
 import yfinance as yf
 from scipy.optimize import linprog, minimize
 
+VERSION = 2              # bump when the method changes, so the published result isn't reused
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VALID = re.compile(r"^[A-Z][A-Z0-9]{0,5}([.-][A-Z]{1,2})?$")
 MAX_TICKERS, STEP, YEARS = 100, 20, 10
@@ -289,7 +296,7 @@ def main(out_dir):
     t0 = time.time()
     lists = load_lists()
     today = date.today().isoformat()
-    key = hashlib.sha256(json.dumps([today, lists], sort_keys=True).encode()).hexdigest()[:16]
+    key = hashlib.sha256(json.dumps([VERSION, today, lists], sort_keys=True).encode()).hexdigest()[:16]
     site = os.environ.get("SITE_URL", "")
     if site:                                               # same day, same lists: reuse the published result
         try:
@@ -320,6 +327,7 @@ def main(out_dir):
                      "has_weights": bool(l.get("weights"))})
         for n in sizes:
             jobs.append((l["id"], n, px[have[:n]], spy, irx, l.get("weights")))
+    jobs.sort(key=lambda j: -j[2].shape[1])                    # biggest first, so no straggler finishes last alone
     results = {}
     workers = max(1, min(len(jobs), os.cpu_count() or 2))
     with ProcessPoolExecutor(max_workers=workers) as pool:      # CPU-heavy: real parallel processes pay off here
