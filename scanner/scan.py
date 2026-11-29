@@ -6,6 +6,7 @@
 For every ticker in watchlist/ (one file per ticker), it saves:
   data/chains/<T>.json   every expiration's calls and puts (strike, bid, ask, last, IV, open interest, volume)
   data/index.json        one summary line per stock (price, all-time high, beta, volatility, put/call ratios)
+  data/history.json      what happened after past moments like today (market verdict + top 5 setups, see history.py)
   data/news.json         recent headlines for the watchlist, scored for impact (see news.py)
   data/market.json       VIX, S&P 500 distance from its high, market put/call ratio (+ a short history),
                          and the 0-100 "market mood" gauge (see mood())
@@ -27,8 +28,10 @@ from datetime import date, datetime, timezone
 import numpy as np
 import yfinance as yf
 
+import history
 import news
 
+STOCK_CLOSES = {}                                            # full price history per stock, reused by history.py
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TICKER_WORKERS = int(os.environ.get("TICKER_WORKERS", 6))   # stocks fetched at once
 CHAIN_WORKERS = int(os.environ.get("CHAIN_WORKERS", 4))     # expirations fetched at once per stock
@@ -97,6 +100,7 @@ def scan_ticker(ticker, spy_closes):
     hist = retry(t.history, period="max", auto_adjust=True)["Close"].dropna()
     if hist.empty:
         raise LookupError("wasn't found on the market (no price history)")
+    STOCK_CLOSES[ticker] = hist
     price = float(hist.iloc[-1])
     ath_i = hist.idxmax()
     ath = float(hist.max())
@@ -323,6 +327,16 @@ def main():
               f"{len(nws['moving'])} stocks moving unusually")
     except Exception as e:
         print("  news skipped:", type(e).__name__, e, file=sys.stderr)
+        nws = {"items": []}
+    try:                                                    # history check: a bonus too, never fatal
+        hm = history.market(closes)
+        hs = history.stocks(STOCK_CLOSES, closes("^VIX", "max"), nws["items"])
+        with open(os.path.join(a.out, "history.json"), "w") as f:
+            json.dump({"updated": stamp, "market": hm, "stocks": hs}, f, separators=(",", ":"))
+        print(f"history: {hm['verdict_text']} ({hm['n_episodes']} past episodes like today); "
+              f"top setups {[o['ticker'] for o in hs['top']]}")
+    except Exception as e:
+        print("  history check skipped:", type(e).__name__, e, file=sys.stderr)
     print(f"{len(summaries)} stocks, {len(failed)} failed, {time.time() - t0:.0f}s")
     return 0 if summaries else 1
 

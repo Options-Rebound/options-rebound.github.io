@@ -203,3 +203,13 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
 .mover { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; display: grid; gap: 6px; }
 .mover a { color: var(--ink); font-weight: 600; font-size: 14px; text-decoration: none; line-height: 1.35; }
 .mover a:hover { color: var(--accent); }
+
+/* history check */
+.hist__verdict { font-size: 22px; font-weight: 800; letter-spacing: -.02em; margin: 2px 0 6px; color: var(--accent); }
+.hist__verdict.up { color: var(--good); } .hist__verdict.down { color: var(--bad); }
+.hist__odds td, .hist__odds th { padding: 6px 8px; }
+.pill-s { margin-left: auto; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px; background: var(--chip); color: var(--muted); }
+.flag { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; text-decoration: none; }
+.flag.bad { background: color-mix(in srgb, var(--bad) 14%, transparent); color: var(--bad); }
+.grid2 > .fill { align-self: stretch; display: flex; flex-direction: column; }
+.grid2 > .fill .chart { flex: 1; height: auto; }

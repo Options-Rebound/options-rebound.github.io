@@ -349,14 +349,77 @@ document.addEventListener("click", (e) => {
   try { localStorage.setItem("vixRange", vixRange); } catch (err) {}
   drawVix();
 });
+// ---------------------------------------------------------------- history check
+const pctS = (v, d = 1) => (v == null ? "—" : pct(v, d));
+const share = (v) => (v == null ? "—" : Math.round(v * 100) + "%");
+const CONF = { high: "High confidence", medium: "Medium confidence", low: "Low confidence" };
+async function renderHistory() {
+  if (!state.hist) {
+    try { state.hist = await getJSON("data/history.json"); } catch (e) { return; }
+  }
+  const { market: m, stocks: st } = state.hist, c = colors();
+  const vcls = { buy: "up", hold: "", wait: "down" }[m.verdict];
+  const row = (k, label) => { const o = m.odds[k], a = o.like_today, n = o.normal;
+    return `<tr><td class="l">${label}</td><td class="${cls(a?.median)}"><b>${pctS(a?.median)}</b></td><td>${share(a?.up)}</td>
+      <td class="muted">${pctS(n?.median)}</td><td class="muted">${share(n?.up)}</td></tr>`; };
+  const card = $("#histCard"); card.hidden = false;
+  card.innerHTML = `<div class="card__head"><h2>What history says</h2><span class="pill-s">${CONF[m.confidence]}</span></div>
+    <div class="hist__verdict ${vcls}">${esc(m.verdict_text)}</div>
+    <p class="muted small">After the ${m.n_episodes} past moments since ${m.since} that looked most like today
+      (VIX ${m.today.vix}, S&amp;P 500 ${pct(m.today.dd, 1)} from its high), here is what the S&amp;P 500 did next:</p>
+    <table class="hist__odds"><thead><tr><th class="l"></th><th>Like today</th><th>Rose</th><th>Ordinary day</th><th>Rose</th></tr></thead>
+      <tbody>${row("1m", "1 month later")}${row("3m", "3 months")}${row("6m", "6 months")}${row("12m", "12 months")}</tbody></table>
+    <p class="muted small">Before recovering, it typically dipped another <b class="down">${pctS(m.further_drop_3m?.median)}</b>
+      within 3 months (bad case ${pctS(m.further_drop_3m?.bad)}). Each past episode counts once.
+      <a href="#/market" data-scroll="histDetail">See the episodes</a></p>`;
+
+  const d = $("#histDetail"); d.hidden = false;
+  const eps = m.episodes.map((e) => `<tr><td class="l">${e.date}</td><td class="l">${e.name ? esc(e.name) : '<span class="muted">—</span>'}</td>
+      <td>${e.vix}</td><td class="down">${pct(e.dd, 1)}</td><td class="${cls(e["3m"])}">${pctS(e["3m"])}</td>
+      <td class="${cls(e["6m"])}">${pctS(e["6m"])}</td><td class="${cls(e["12m"])}">${pctS(e["12m"])}</td></tr>`).join("");
+  d.innerHTML = `<div class="card__head"><h2>Past moments like today</h2><span class="muted small">S&amp;P 500 since ${m.since} (log scale) · gold dots = weeks that looked like today</span></div>
+    <div class="chart"><canvas id="histChart"></canvas></div>
+    <div class="tablewrap"><table><thead><tr><th class="l">Closest day</th><th class="l">What was happening</th><th>VIX</th><th>Below high</th><th>3 mo later</th><th>6 mo</th><th>12 mo</th></tr></thead><tbody>${eps}</tbody></table></div>
+    <p class="note">The ${m.episodes.length} closest of ${m.n_episodes} episodes, matched on VIX, VIX vs its 50-day average, distance from the high and 125-day trend.
+      Historical odds, not a forecast: no two markets are the same. Not investment advice.</p>`;
+  const lab = m.chart.map((p) => p[0]), marks = new Set(m.marks);
+  lineChart("histChart", lab, [
+    { label: "S&P 500", data: m.chart.map((p) => p[1]), borderColor: c.silver, pointRadius: 0, borderWidth: 1.5, tension: 0 },
+    { label: "Like today", data: m.chart.map((p) => (marks.has(p[0]) ? p[1] : null)), borderColor: c.accent, backgroundColor: c.accent,
+      showLine: false, pointRadius: 4, pointHoverRadius: 6 }],
+    { y: { type: "logarithmic" } });
+
+  const sp = $("#setups"); sp.hidden = false;
+  const nameOf = (t) => state.index.stocks.find((x) => x.ticker === t)?.name || "";
+  const lev = (t) => /ultra|3x|2x|leverag/i.test(nameOf(t));
+  const days = (iso) => Math.round((new Date(iso + "T12:00:00") - Date.now()) / 864e5);
+  const rows = st.top.map((o, i) => {
+    const flags = [];
+    if (o.earnings) { const n = days(o.earnings); if (n >= 0 && n <= 45) flags.push(`<span class="flag">Earnings in ${n} d</span>`); }
+    if (lev(o.ticker)) flags.push(`<span class="flag">Leveraged ETF</span>`);
+    o.bad_news.forEach((b) => flags.push(`<a class="flag bad" href="${safeUrl(b.url)}" target="_blank" rel="noopener noreferrer" title="${esc(b.title)}">Negative news</a>`));
+    return `<tr class="click" data-t="${esc(o.ticker)}"><td class="l"><b>${i + 1}. ${esc(o.ticker)}</b></td><td class="down">${pct(o.dd, 0)}</td>
+      <td class="${cls(o.m3?.median)}">${pctS(o.m3?.median)}</td><td class="${cls(o.m6.median)}"><b>${pctS(o.m6.median)}</b></td><td>${share(o.m6.up)}</td>
+      <td class="${cls(o.m6.bad)}">${pctS(o.m6.bad)}</td><td>${o.episodes} · ${o.confidence}</td><td class="l">${flags.join(" ")}</td></tr>`; }).join("");
+  sp.innerHTML = `<div class="card__head"><h2>Top 5 setups from history</h2><span class="muted small">Your stocks ranked by what they did in the 6 months after setups like today's (same distance below their high, same trend, same market fear)</span></div>
+    ${st.top.length ? `<div class="tablewrap"><table><thead><tr><th class="l">Stock</th><th>Below high</th><th>3 mo later</th><th>6 mo later</th><th>Rose</th><th>Bad case</th><th>Episodes</th><th class="l">Watch out</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : `<p class="muted">No stock has a strong enough historical pattern right now.</p>`}
+    <p class="note">"Bad case" = the worst 10% of past outcomes. Ranked by typical 6-month result × how often it rose; needs at least 4 separate past episodes and 60% of them rising.
+      ${st.too_young.length ? `Too new to judge (under 3 years of prices): ${st.too_young.map(esc).join(", ")}.` : ""} Click a row to see its options. Historical odds, not a forecast.</p>`;
+}
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("[data-scroll]");
+  if (a) { e.preventDefault(); document.getElementById(a.dataset.scroll)?.scrollIntoView({ behavior: "smooth", block: "start" }); }
+});
 function renderMarket() {
   const m = state.market, c = colors();
   $("#marketStats").className = $("#pulse").className;
   $("#marketStats").innerHTML = $("#pulse").innerHTML;
   renderMood();
   drawVix();
+  renderHistory();
   const dd = [...state.index.stocks].sort((a, b) => a.below_ath - b.below_ath);
-  $("#ddChart").parentElement.style.height = Math.max(260, dd.length * 18 + 50) + "px";     // room for every stock
+  $("#ddChart").parentElement.style.minHeight = Math.max(260, dd.length * 18 + 50) + "px";     // room for every stock
   makeChart("ddChart", {
     type: "bar",
     data: { labels: dd.map((s) => s.ticker), datasets: [{ data: dd.map((s) => +(s.below_ath * 100).toFixed(1)),
@@ -744,7 +807,8 @@ async function checkForNewData() {
     if (tab === "explore" && ex.data && $("#exK")) renderExplorer();
     if (tab === "market") renderMarket();
     if (tab === "portfolio") renderPortfolio();
-    if (tab === "news") renderNews(true); else state.news = null;     // fresh headlines next time the tab opens
+    if (tab === "news") renderNews(true); else state.news = null;
+    state.hist = null; if (tab === "market") renderHistory();     // fresh headlines next time the tab opens
   } catch (e) { /* offline or mid-deploy: try again next time */ }
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden && state.index) { showFreshness(); checkForNewData(); } });

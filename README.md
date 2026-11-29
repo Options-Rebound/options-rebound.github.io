@@ -10,6 +10,15 @@ Finds beaten-down call options that pay the most if a stock rebounds, and shows 
 - **News:** headlines for every tracked stock plus market-wide stories, refreshed with each update and kept 3 days. "Market-moving" filters to earnings, analyst calls, deals, legal/regulatory news, offerings and buybacks, leadership changes and approvals (listicles pushed down), and a "moving unusually today" box shows stocks moving more than 2× their usual daily move with their top story. Rules live in `scanner/news.py`.
 - **Market:** a 0–100 **market mood** gauge (extreme fear … extreme greed) with its 1-year history, plus VIX, S&P 500 distance from its high, market and per-stock put/call ratios.
 
+## History check
+`scanner/history.py`, rerun with every update from free daily prices. **Market:** every trading day since 1990 is
+described by VIX, VIX vs its 50-day average, the S&P 500's distance from its high and its 125-day trend; the days most
+like today are grouped into separate episodes (each counts once) and the S&P 500's returns 1/3/6/12 months later are
+compared with an ordinary day → "buying zone", "hold" or "be patient", with a confidence level. **Top 5 setups:** the
+same idea on each tracked stock's own history (distance below its high, 3-month trend, market fear), ranked by the
+typical 6-month result × how often it rose (at least 4 episodes, 60% rising), flagged for upcoming earnings, negative
+news and leveraged ETFs. Historical odds, not forecasts.
+
 ## Market mood
 Our own fear/greed gauge, in the spirit of CNN's Fear & Greed Index (similar direction, not the same numbers).
 Five signals are each ranked against their own past year (0 = most fearful reading of the year, 100 = most greedy), then averaged:
