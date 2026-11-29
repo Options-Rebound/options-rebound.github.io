@@ -756,8 +756,13 @@ function renderPortfolio() {
     `${pf.assets.length} stocks considered${pf.dropped.length ? ` (${pf.dropped.join(", ")} skipped: not enough price history)` : ""}. Estimates, not investment advice.`;
 }
 
-// ---------------------------------------------------------------- backtest
-const btState = { list: "holdings", size: null, hold: "max_sharpe" };
+// ---------------------------------------------------------------- backtest (runs in this browser: bt-worker.js)
+// Portfolios are saved in this browser (localStorage) and can be exported/imported as a file. Ready-made lists
+// (holdings, watchlist, portfolios/*.json on GitHub) come from data/px/_lists.json and are read-only templates.
+const btState = { list: null, size: null, hold: "max_sharpe", editing: null, picks: [] };
+const BT = { index: null, presets: [], mine: [], cache: new Map(), pending: new Map(), worker: null, seq: 0 };
+const BT_MAX_LISTS = 30, BT_MAX_TICKERS = 100, BT_KEY = "btPortfolios";
+const TICKER_OK = /^[A-Z][A-Z0-9]{0,5}([.-][A-Z]{1,2})?$/;
 const SERIES = ["#c9a24b", "#5b8def", "#3fb68b", "#e0795b", "#9b7be0", "#d9b23f", "#4cc3d9", "#d96fa8", "#8fbf3f"];
 const METRICS = [                                       // [key, label, format, better: 1 higher, -1 lower, 0 neither]
   ["ann_return", "Annual return", "pct", 1], ["volatility", "Volatility", "pct", -1], ["sharpe", "Sharpe ratio", "num", 1],
@@ -768,21 +773,269 @@ const METRICS = [                                       // [key, label, format, 
   ["excess_kurtosis", "Excess kurtosis", "num", -1], ["turnover", "Turnover (per year)", "pct", -1],
 ];
 const fmtM = (v, f) => (v == null ? "—" : f === "pct" ? (v * 100).toFixed(1) + "%" : v.toFixed(2));
-async function renderBacktest() {
-  if (!state.bt) {
-    try { state.bt = await getJSON("data/backtest.json"); }
-    catch (e) { $("#btBody").innerHTML = `<div class="card empty">The backtest isn't available yet. It runs once a day; check back after the next update.</div>`; return; }
+
+// ---- validation: anything from storage or an imported file goes through here
+function cleanList(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const tickers = [...new Set((Array.isArray(raw.tickers) ? raw.tickers : []).map((t) => String(t).trim().toUpperCase()))]
+    .filter((t) => TICKER_OK.test(t)).slice(0, BT_MAX_TICKERS);
+  let weights = null;
+  if (raw.weights && typeof raw.weights === "object") {
+    weights = {};
+    for (const [t, w] of Object.entries(raw.weights)) { const T = String(t).toUpperCase(); if (tickers.includes(T) && typeof w === "number" && isFinite(w) && w > 0 && w <= 1e6) weights[T] = w; }
+    if (!Object.keys(weights).length) weights = null;
   }
-  const lists = state.bt.lists.filter((l) => Object.keys(l.results).length);
-  if (!lists.length) { $("#btBody").innerHTML = `<div class="card empty">No list has enough price history to test yet.</div>`; return; }
-  if (!lists.some((l) => l.id === btState.list)) btState.list = lists[0].id;
-  const L = lists.find((l) => l.id === btState.list);
-  const sizes = Object.keys(L.results).map(Number).sort((a, b) => a - b);
+  const id = /^u-[a-z0-9]{6,16}$/.test(raw.id) ? raw.id : "u-" + Math.random().toString(36).slice(2, 10);
+  return { id, name: String(raw.name || "Untitled").replace(/[\u0000-\u001f]/g, "").slice(0, 60), tickers, weights };
+}
+function loadMine() {
+  try { const v = JSON.parse(localStorage.getItem(BT_KEY) || "[]"); BT.mine = (Array.isArray(v) ? v : []).map(cleanList).filter(Boolean).slice(0, BT_MAX_LISTS); }
+  catch (e) { BT.mine = []; }
+}
+function saveMine() { try { localStorage.setItem(BT_KEY, JSON.stringify(BT.mine)); } catch (e) { btStatus("Couldn't save in this browser (private mode?). Use Export to keep a copy."); } }
+const allLists = () => [...BT.mine, ...BT.presets];
+const listById = (id) => allLists().find((l) => l.id === id);
+const listKey = (l) => JSON.stringify([l.tickers, l.weights || null]);
+const btStatus = (t) => { const el = $("#btStatus"); if (el) el.textContent = t || ""; };
+
+// ---- worker: one at a time, results cached per list contents
+function runList(l) {
+  const key = listKey(l);
+  if (BT.cache.has(key)) return Promise.resolve(BT.cache.get(key));
+  if (BT.pending.has(key)) return BT.pending.get(key).promise;
+  if (!BT.worker) {
+    BT.worker = new Worker("bt-worker.js");
+    BT.worker.onmessage = (e) => {
+      const job = [...BT.pending.values()].find((j) => j.id === e.data.id);
+      if (!job) return;
+      if (e.data.type === "progress") { btStatus(`${job.name}: ${e.data.text}`); return; }
+      BT.pending.delete(job.key);
+      btStatus("");
+      if (e.data.type === "done") { BT.cache.set(job.key, e.data); job.resolve(e.data); } else job.reject(new Error(e.data.message));
+    };
+  }
+  let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; });
+  const job = { id: ++BT.seq, key, name: l.name, promise, resolve, reject };
+  BT.pending.set(key, job);
+  BT.worker.postMessage({ id: job.id, list: { tickers: l.tickers, weights: l.weights } });
+  return promise;
+}
+
+async function btInit() {
+  if (BT.index) return true;
+  try {
+    const [idx, lists] = await Promise.all([getJSON("data/px/_index.json"), getJSON("data/px/_lists.json")]);
+    BT.index = idx;
+    BT.presets = (lists.lists || []).map((l) => ({ ...cleanList(l), id: "p-" + String(l.id).replace(/[^a-z0-9-]/g, "").slice(0, 40), preset: true }));
+  } catch (e) {
+    $("#btBody").innerHTML = `<div class="card empty">Price history isn't published yet. It appears after the next update.</div>`; return false;
+  }
+  loadMine();
+  $("#btTickers").innerHTML = Object.entries(BT.index.tickers).sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([t, v]) => `<option value="${esc(t)}">${esc(v.n || "")}</option>`).join("");
+  return true;
+}
+
+// ---- portfolio list + editor
+function renderLists() {
+  const card = (l) => `<div class="btl${l.id === btState.list ? " on" : ""}" data-btopen="${esc(l.id)}">
+      <b>${esc(l.name)}</b><span class="muted small">${l.tickers.length} stocks${l.weights ? " · with weights" : ""}${l.preset ? " · ready-made" : ""}</span>
+      <span class="btl__act">${l.preset ? `<button class="lnk" data-btdup="${esc(l.id)}">Copy to edit</button>`
+        : `<button class="lnk" data-btedit="${esc(l.id)}">Edit</button><button class="lnk" data-btdup="${esc(l.id)}">Duplicate</button><button class="lnk bad" data-btdel="${esc(l.id)}">Delete</button>`}</span></div>`;
+  $("#btLists").innerHTML = `${BT.mine.length ? BT.mine.map(card).join("") : '<p class="muted small">No portfolios of your own yet: start with "New portfolio" or copy a ready-made one.</p>'}
+    <div class="btl__sep muted small">Ready-made</div>${BT.presets.map(card).join("")}`;
+}
+function openEditor(l) {
+  btState.editing = l ? JSON.parse(JSON.stringify(l)) : { id: null, name: "My portfolio", tickers: [], weights: null };
+  renderEditor();
+  $("#btEditor").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+function renderEditor(msg = "") {
+  const ed = btState.editing, el = $("#btEditor");
+  if (!ed) { el.hidden = true; return; }
+  el.hidden = false;
+  const useW = !!ed.weights;
+  const total = useW ? Object.values(ed.weights).reduce((a, b) => a + b, 0) : 0;
+  const chips = ed.tickers.map((t) => `<span class="tchip${BT.index.tickers[t] ? "" : " bad"}" title="${esc(BT.index.tickers[t]?.n || "No price data on the site")}">
+      <b>${esc(t)}</b>${useW ? `<input type="number" min="0" max="100" step="0.1" value="${ed.weights[t] != null ? +(ed.weights[t] * 100).toFixed(2) : ""}" data-btw="${esc(t)}" aria-label="Weight of ${esc(t)} in %">%` : ""}
+      <button class="x" data-btrm="${esc(t)}" aria-label="Remove ${esc(t)}">×</button></span>`).join("");
+  el.innerHTML = `<div class="card__head"><h2>${ed.id ? "Edit portfolio" : "New portfolio"}</h2><span class="muted small">${ed.tickers.length} / ${BT_MAX_TICKERS} stocks · the backtest tests the first 20, 40, 60, 80 and 100</span></div>
+    <div class="ed-row"><label class="ed-l">Name<input id="btName" maxlength="60" value="${esc(ed.name)}"></label>
+      <label class="ed-l">Add stocks<span class="ed-add"><input id="btAdd" list="btTickers" placeholder="Ticker, or paste a list: AAPL, MSFT NVDA…" autocomplete="off" spellcheck="false">
+        <button class="btn" id="btAddGo">Add</button></span></label></div>
+    <div class="ed-row"><label class="chk"><input type="checkbox" id="btUseW" ${useW ? "checked" : ""}> My own weights (tested as "Your weights")</label>
+      ${useW ? `<span class="muted small">Total ${(total * 100).toFixed(1)}% (rescaled to 100% when tested) · <button class="lnk" id="btEqualW">Set all equal</button></span>` : ""}</div>
+    <div class="tchips">${chips || '<span class="muted small">No stocks yet.</span>'}</div>
+    ${msg ? `<p class="small ${/couldn|limit|not|no /i.test(msg) ? "down" : "muted"}">${esc(msg)}</p>` : ""}
+    <div class="ed-row"><button class="btn" id="btSave">Save and run</button><button class="btn btn--ghost" id="btCancel">Cancel</button>
+      ${ed.tickers.length ? `<button class="lnk bad" id="btClear">Remove all stocks</button>` : ""}</div>`;
+}
+function addTickers(text) {
+  const ed = btState.editing, words = String(text).toUpperCase().split(/[\s,;]+/).filter(Boolean);
+  const added = [], unknown = [], bad = [];
+  for (const w of words) {
+    if (!TICKER_OK.test(w)) { bad.push(w); continue; }
+    if (!BT.index.tickers[w]) { unknown.push(w); continue; }
+    if (ed.tickers.includes(w)) continue;
+    if (ed.tickers.length >= BT_MAX_TICKERS) { renderEditor(`Limit reached: ${BT_MAX_TICKERS} stocks per portfolio.`); return; }
+    ed.tickers.push(w); added.push(w);
+  }
+  const msg = [added.length ? `Added ${added.join(", ")}.` : "", unknown.length ? `No price data on the site for ${unknown.slice(0, 10).join(", ")} (the site covers the S&P 500, Nasdaq-100, your holdings and watchlist).` : "",
+    bad.length ? `Not tickers: ${bad.slice(0, 5).join(", ")}.` : ""].filter(Boolean).join(" ");
+  renderEditor(msg);
+  setTimeout(() => $("#btAdd")?.focus(), 0);
+}
+function saveEditor() {
+  const ed = btState.editing;
+  ed.name = ($("#btName")?.value || "Untitled").trim().slice(0, 60) || "Untitled";
+  if (ed.tickers.length < 5) { renderEditor("Add at least 5 stocks."); return; }
+  const clean = cleanList(ed);
+  const i = BT.mine.findIndex((l) => l.id === clean.id);
+  if (i >= 0) BT.mine[i] = clean;
+  else { if (BT.mine.length >= BT_MAX_LISTS) { renderEditor(`Limit reached: ${BT_MAX_LISTS} portfolios.`); return; } BT.mine.unshift(clean); }
+  saveMine();
+  btState.editing = null; renderEditor();
+  btState.list = clean.id; btState.size = null;
+  renderBacktest();
+}
+
+// ---- downloads
+function download(blob, name) {
+  const a = document.createElement("a"), url = URL.createObjectURL(blob);
+  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+const safeName = (s) => String(s).replace(/[^A-Za-z0-9 _-]/g, "").trim().replace(/\s+/g, "-").slice(0, 50) || "portfolio";
+function chartPng(id) {                                 // the chart on its card background (readable on paper too)
+  const src = document.getElementById(id); if (!src) return null;
+  const c = document.createElement("canvas"); c.width = src.width; c.height = src.height;
+  const g = c.getContext("2d"); g.fillStyle = colors().card || "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(src, 0, 0);
+  return c.toDataURL("image/png");
+}
+function exportLists(lists, name) {
+  const body = JSON.stringify({ format: "options-rebound-portfolios", version: 1, exported: new Date().toISOString(),
+    portfolios: lists.map(({ name, tickers, weights }) => ({ name, tickers, weights })) }, null, 2);
+  download(new Blob([body], { type: "application/json" }), name);
+}
+async function importFile(file) {
+  if (file.size > 300_000) { btStatus("That file is too large to be a portfolio export."); return; }
+  try {
+    const j = JSON.parse(await file.text());
+    const raw = Array.isArray(j) ? j : Array.isArray(j.portfolios) ? j.portfolios : [j];
+    const got = raw.slice(0, BT_MAX_LISTS).map((l) => cleanList({ ...l, id: null })).filter((l) => l && l.tickers.length >= 5);
+    const room = BT_MAX_LISTS - BT.mine.length;
+    BT.mine = [...got.slice(0, room), ...BT.mine];
+    saveMine(); renderLists();
+    btStatus(`Imported ${Math.min(got.length, room)} portfolio${got.length === 1 ? "" : "s"}${got.length > room ? ` (${got.length - room} skipped: limit ${BT_MAX_LISTS})` : ""}.`);
+  } catch (e) { btStatus("That file isn't a portfolio export (it must be JSON with tickers)."); }
+}
+function excelFor(L, res) {
+  const R = res.results[String(btState.size)], keys = Object.keys(R.strategies), cols = [...keys.map((k) => R.strategies[k]), R.spy];
+  const metricRows = [["Metric", ...cols.map((x) => x.label)], ...METRICS.map(([m, label, f]) => [label, ...cols.map((x) => x.metrics[m])])];
+  const pctRows = METRICS.map((m, i) => (m[2] === "pct" ? i + 1 : -1)).filter((i) => i > 0);
+  const allT = [...new Set(keys.flatMap((k) => (R.strategies[k].today || []).map(([t]) => t)))];
+  const w = (k, t) => (R.strategies[k].today || []).find((x) => x[0] === t)?.[1] ?? 0;
+  const holdRows = [["Ticker", "Name", ...keys.map((k) => R.strategies[k].label)], ...allT.sort((a, b) => w("max_sharpe", b) - w("max_sharpe", a))
+    .map((t) => [t, BT.index.tickers[t]?.n || "", ...keys.map((k) => w(k, t))])];
+  const growthRows = [["Week ending", ...cols.map((x) => x.label)], ...R.dates.map((d, i) => [d, ...cols.map((x) => x.curve[i] ?? null)])];
+  const config = [["Setting", "Value"], ["Portfolio", L.name], ["Stocks tested", R.tickers.length], ["Out-of-sample period", `${R.from} to ${R.to}`],
+    ["Average risk-free rate", R.rf], ["Method", "Walk-forward: every quarter weights are chosen from the previous 2 years only; 0.10% cost on traded value"],
+    ["Hindsight warning", "A list chosen today is full of past winners; compare strategies with each other more than with the S&P 500"],
+    [], ["Ticker", "Your weight"], ...R.tickers.map((t) => [t, L.weights?.[t] ?? null])];
+  const sheets = [{ name: "Config", rows: config, widths: [24, 60] }, { name: "Metrics", rows: metricRows, pctRows, widths: [24, ...cols.map(() => 18)] },
+    { name: "Holdings today", rows: holdRows, pct: keys.map((_, i) => i + 2), widths: [10, 30, ...keys.map(() => 16)] },
+    { name: "Growth of $10,000", rows: growthRows, widths: [14, ...cols.map(() => 16)] }];
+  const cmp = compareRows();
+  if (cmp) sheets.push({ name: "Compare", rows: cmp, pctRows, widths: [24, 30, 30, 30, 30] });
+  download(XLSXLite.workbook(sheets), `${safeName(L.name)}-${R.tickers.length}-backtest.xlsx`);
+}
+function printReport(L, res) {
+  const R = res.results[String(btState.size)], keys = Object.keys(R.strategies), cols = [...keys.map((k) => R.strategies[k]), R.spy];
+  const table = `<table><thead><tr><th class="l">Metric</th>${cols.map((x) => `<th>${esc(x.label)}</th>`).join("")}</tr></thead><tbody>${METRICS.map(([m, label, f]) =>
+    `<tr><td class="l">${label}</td>${cols.map((x) => `<td>${fmtM(x.metrics[m], f)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+  const H = R.strategies[btState.hold] || R.strategies[keys[0]];
+  const imgs = ["btGrowth", "btDD", "btCmpChart"].map((id) => chartPng(id)).filter(Boolean).map((src) => `<img alt="" src="${src}">`).join("");
+  const cmp = compareRows();
+  $("#report").innerHTML = `<h1>${esc(L.name)}: backtest report</h1>
+    <p>${R.tickers.length} stocks · out of sample ${R.from} to ${R.to} · generated ${new Date().toLocaleString()} · options-rebound.github.io</p>
+    <p class="small">Walk-forward: every quarter each strategy chooses weights from the previous 2 years only, then holds them until the next quarter; 0.10% of traded value is charged.
+      Hindsight warning: a list chosen today is full of past winners. Historical results, not a forecast; not investment advice.</p>
+    <h2>Stocks</h2><p class="small">${R.tickers.map((t) => esc(t) + (L.weights?.[t] ? ` ${(L.weights[t] * 100).toFixed(1)}%` : "")).join(", ")}</p>
+    ${imgs}<h2>Every metric</h2>${table}
+    <h2>${esc(H.label)}: holdings today</h2><table><tbody>${(H.today || []).map(([t, w]) => `<tr><td class="l">${esc(t)}</td><td class="l">${esc(BT.index.tickers[t]?.n || "")}</td><td>${(w * 100).toFixed(1)}%</td></tr>`).join("")}</tbody></table>
+    ${cmp ? `<h2>Comparison</h2><table>${cmp.map((r, i) => `<tr>${r.map((c, j) => i === 0 ? `<th class="${j ? "" : "l"}">${esc(c)}</th>` : `<td class="${j ? "" : "l"}">${typeof c === "number" ? fmtM(c, METRICS.find((m) => m[1] === r[0])?.[2] || "num") : esc(c ?? "—")}</td>`).join("")}</tr>`).join("")}</table>` : ""}`;
+  $("#report").hidden = false;
+  const done = () => { $("#report").hidden = true; window.removeEventListener("afterprint", done); };
+  window.addEventListener("afterprint", done);
+  window.print();
+}
+
+// ---- compare: up to 4 (portfolio, size, strategy) picks
+function compareRows() {
+  const ready = btState.picks.map((p) => ({ p, L: listById(p.list), res: BT.cache.get(listKey(listById(p.list) || { tickers: [] })) }))
+    .filter((x) => x.L && x.res && x.res.results[String(x.p.size)]);
+  if (!ready.length) return null;
+  const head = ["Metric", ...ready.map(({ p, L, res }) => { const R = res.results[String(p.size)]; return `${L.name} (${p.size}) · ${(p.strat === "spy" ? R.spy : R.strategies[p.strat])?.label || ""}`; })];
+  return [head, ...METRICS.map(([m, label]) => [label, ...ready.map(({ p, res }) => { const R = res.results[String(p.size)]; return (p.strat === "spy" ? R.spy : R.strategies[p.strat])?.metrics[m] ?? null; })])];
+}
+async function renderCompare() {
+  const el = $("#btCompare");
+  const opts = allLists().map((l) => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join("");
+  const stratOpts = (R, cur) => [...Object.entries(R?.strategies || {}).map(([k, v]) => [k, v.label]), ["spy", "S&P 500 (SPY)"]]
+    .map(([k, lab]) => `<option value="${k}" ${k === cur ? "selected" : ""}>${esc(lab)}</option>`).join("");
+  const rows = await Promise.all(btState.picks.map(async (p, i) => {
+    const L = listById(p.list); if (!L) return "";
+    let res = BT.cache.get(listKey(L)), note = "";
+    if (!res) { note = '<span class="muted small">running…</span>'; runList(L).then(() => renderCompare()).catch(() => {}); }
+    const sizes = res ? res.sizes : [];
+    if (res && !sizes.includes(p.size)) p.size = sizes[sizes.length - 1];
+    const R = res?.results[String(p.size)];
+    return `<div class="pick-row"><i class="dot-s" style="background:${SERIES[i]}"></i>
+      <select data-cmp="${i}" data-f="list" aria-label="Portfolio">${opts.replace(`value="${esc(p.list)}"`, `value="${esc(p.list)}" selected`)}</select>
+      <select data-cmp="${i}" data-f="size" aria-label="Stocks">${sizes.map((n) => `<option ${n === p.size ? "selected" : ""}>${n}</option>`).join("")}</select>
+      <select data-cmp="${i}" data-f="strat" aria-label="Strategy">${stratOpts(R, p.strat)}</select>${note}
+      <button class="lnk bad" data-cmprm="${i}">Remove</button></div>`;
+  }));
+  const cmp = compareRows();
+  el.innerHTML = `<div class="card__head"><h2>Compare portfolios</h2><span class="muted small">Up to 4 picks: any portfolio, size and strategy, side by side</span>
+      ${btState.picks.length < 4 ? `<button class="btn btn--ghost" id="cmpAdd" style="margin-left:auto">Add a pick</button>` : ""}</div>
+    ${rows.join("") || '<p class="muted small">Add picks to compare, for example your holdings on Max Sharpe vs a copy with fewer stocks on Equal weight.</p>'}
+    ${cmp ? `<div class="chart"><canvas id="btCmpChart"></canvas></div><div class="card__head" style="margin-top:8px"><span></span><button class="lnk" data-png="btCmpChart" style="margin-left:auto">Chart as PNG</button></div>
+      <div class="tablewrap"><table class="bt"><thead><tr>${cmp[0].map((h, j) => `<th class="${j ? "" : "l"}">${esc(h)}</th>`).join("")}</tr></thead><tbody>${cmp.slice(1).map((r) =>
+        `<tr>${r.map((c, j) => j ? `<td>${fmtM(c, METRICS.find((m) => m[1] === r[0])[2])}</td>` : `<td class="l">${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : ""}`;
+  if (cmp) {
+    const ready = btState.picks.map((p, i) => {
+      const L = listById(p.list), res = L && BT.cache.get(listKey(L)), R = res?.results[String(p.size)];
+      const s = R && (p.strat === "spy" ? R.spy : R.strategies[p.strat]);
+      return s ? { i, R, s, label: `${L.name} (${p.size}) · ${s.label}` } : null;
+    }).filter(Boolean);
+    const longest = ready.reduce((a, x) => (x.R.dates.length > a.length ? x.R.dates : a), []);
+    lineChart("btCmpChart", longest, ready.map((x) => ({ label: x.label,
+      data: longest.map((d) => { const j = x.R.dates.indexOf(d); return j < 0 ? null : x.s.curve[j]; }),
+      borderColor: SERIES[x.i], pointRadius: 0, borderWidth: 1.8, tension: 0.15, spanGaps: true })),
+    { y: { type: "logarithmic" }, yfmt: (v) => "$" + Math.round(v).toLocaleString() });
+  }
+}
+
+// ---- main view
+async function renderBacktest() {
+  if (!(await btInit())) return;
+  renderLists();
+  if (!listById(btState.list)) btState.list = (BT.mine[0] || BT.presets[0])?.id;
+  const L = listById(btState.list);
+  if (!L) return;
+  $("#btList").innerHTML = allLists().map((l) => `<option value="${esc(l.id)}" ${l.id === L.id ? "selected" : ""}>${esc(l.name)} (${l.tickers.length})</option>`).join("");
+  renderEditor();
+  let res = BT.cache.get(listKey(L));
+  if (!res) {
+    $("#btBody").innerHTML = `<div class="card empty">Running the backtest for ${esc(L.name)} in your browser…</div>`;
+    try { res = await runList(L); } catch (e) { $("#btBody").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
+    if (btState.list !== L.id) return;                    // the user switched while it ran
+  }
+  const sizes = res.sizes;
   if (!sizes.includes(btState.size)) btState.size = sizes[0];
-  $("#btList").innerHTML = lists.map((l) => `<option value="${esc(l.id)}" ${l.id === L.id ? "selected" : ""}>${esc(l.name)} (${l.n})</option>`).join("");
   $("#btSize").innerHTML = sizes.map((n) => `<button data-v="${n}" class="${n === btState.size ? "on" : ""}">${n}</button>`).join("");
-  $("#btEdit").href = `https://github.com/${REPO}/edit/main/portfolios/my-list.json`;
-  const R = L.results[String(btState.size)], c = colors();
+  const R = res.results[String(btState.size)], c = colors();
   const keys = Object.keys(R.strategies);
   const cols = [...keys.map((k) => ({ k, ...R.strategies[k] })), { k: "spy", ...R.spy }];
   const best = {};
@@ -797,24 +1050,25 @@ async function renderBacktest() {
   if (!R.strategies[btState.hold]) btState.hold = keys[0];
   const H = R.strategies[btState.hold];
   const hold = (H.today || []).map(([t, w]) => `<div class="hold"><span class="tk">${esc(t)}</span><span class="bar"><i style="width:${Math.min(100, w * 400)}%"></i></span><b>${(w * 100).toFixed(1)}%</b></div>`).join("");
+  const missing = (res.missing || []).length ? `Left out (no prices on the site): ${res.missing.map(esc).join(", ")}. ` : "";
   $("#btBody").innerHTML = `
-    <div class="card"><div class="card__head"><h2>$10,000 invested ${R.from}</h2><span class="muted small">Walk-forward: re-optimized every quarter using only the previous 2 years, trading costs included</span></div>
+    <div class="card"><div class="card__head"><h2>$10,000 invested ${R.from}</h2><span class="muted small">${esc(L.name)} · ${R.tickers.length} stocks · re-optimized every quarter from the previous 2 years only, costs included</span>
+      <button class="lnk" data-png="btGrowth" style="margin-left:auto">Chart as PNG</button></div>
       <div class="chart tall"><canvas id="btGrowth"></canvas></div></div>
     <div class="grid2">
-      <div class="card"><div class="card__head"><h2>Drawdowns</h2><span class="muted small">How far each strategy fell from its previous high</span></div><div class="chart"><canvas id="btDD"></canvas></div></div>
+      <div class="card"><div class="card__head"><h2>Drawdowns</h2><span class="muted small">How far each fell from its previous high</span><button class="lnk" data-png="btDD" style="margin-left:auto">PNG</button></div><div class="chart"><canvas id="btDD"></canvas></div></div>
       <div class="card"><div class="card__head"><h2>What it would hold today</h2>
         <select id="btHold" aria-label="Strategy" style="margin-left:auto">${keys.map((k) => `<option value="${k}" ${k === btState.hold ? "selected" : ""}>${esc(R.strategies[k].label)}</option>`).join("")}</select></div>
         <div class="holds">${hold || '<p class="muted">—</p>'}</div>
-        <p class="note">${H.names_today ?? "—"} stocks above 0.5% · from the latest 2 years of prices · caps ${Math.round(Math.min(0.25, Math.max(0.05, 3 / btState.size)) * 100)}% per stock</p></div>
+        <p class="note">${H.names_today ?? "—"} stocks above 0.5% · from the latest 2 years of prices · cap ${Math.round(Math.min(0.25, Math.max(0.05, 3 / R.tickers.length)) * 100)}% per stock</p></div>
     </div>
     <div class="card"><div class="card__head"><h2>Every metric, out of sample</h2><span class="muted small">${R.from} to ${R.to} · gold = best strategy on that row · risk-free ${(R.rf * 100).toFixed(1)}%</span></div>
       <div class="tablewrap">${table}</div></div>
-    <p class="note">Each quarter every strategy chooses weights from the previous 2 years only, then holds them (letting them drift) until the next quarter; 0.10% of traded value is charged as cost.
-      Expected returns blend each stock's history with what its beta implies, so optimizers don't just chase recent winners. Stocks join once they have a year of prices.
-      <b>Hindsight warning:</b> a list chosen today is full of stocks that already did well, so every strategy on it looks better than it could have in real time; compare strategies with each other more than with the S&amp;P 500.
-      "Monte Carlo (resampled)" averages the max-Sharpe weights from 20–40 randomly resampled versions of each 2-year window: steadier and more diversified, though not a way to beat the market by itself.
-      ${L.missing.length ? `Not found on Yahoo: ${L.missing.map(esc).join(", ")}. ` : ""}Equal weight often wins out of sample: optimizers lean on estimates that change.
-      Past results don't guarantee future ones. Not investment advice.</p>`;
+    <p class="note">Runs in your browser on daily prices published by the site (S&amp;P 500, Nasdaq-100, your holdings and watchlist). Each quarter every strategy chooses weights from the previous 2 years only,
+      then holds them (letting them drift) until the next quarter; 0.10% of traded value is charged. Expected returns blend each stock's history with what its beta implies.
+      <b>Hindsight warning:</b> a list chosen today is full of stocks that already did well, so every strategy looks better than it could have in real time; compare strategies with each other more than with the S&amp;P 500.
+      "Monte Carlo (resampled)" averages max-Sharpe weights from 10–20 resampled versions of each window: steadier and more diversified, not a way to beat the market by itself.
+      ${missing}Past results don't guarantee future ones. Not investment advice.</p>`;
   const lab = R.dates;
   lineChart("btGrowth", lab, cols.map((x, i) => ({ label: x.label, data: x.curve, borderColor: x.k === "spy" ? c.silver : SERIES[i % SERIES.length],
     borderDash: x.k === "spy" ? [5, 4] : [], pointRadius: 0, borderWidth: x.k === btState.hold ? 2.6 : 1.5, tension: 0.15 })),
@@ -822,15 +1076,61 @@ async function renderBacktest() {
   const dd = (curve) => { let hi = -Infinity; return curve.map((v) => { hi = Math.max(hi, v); return +((v / hi - 1) * 100).toFixed(1); }); };
   lineChart("btDD", lab, cols.map((x, i) => ({ label: x.label, data: dd(x.curve), borderColor: x.k === "spy" ? c.silver : SERIES[i % SERIES.length],
     borderDash: x.k === "spy" ? [5, 4] : [], pointRadius: 0, borderWidth: 1.2, tension: 0.15 })), { yfmt: (v) => v + "%" });
+  renderCompare();
 }
-document.addEventListener("change", (e) => {
-  if (e.target.id === "btList") { btState.list = e.target.value; btState.size = null; renderBacktest(); }
-  if (e.target.id === "btHold") { btState.hold = e.target.value; renderBacktest(); }
-});
+
 document.addEventListener("click", (e) => {
-  const b = e.target.closest("#btSize button");
-  if (b) { btState.size = +b.dataset.v; renderBacktest(); }
+  const t = e.target.closest("button, [data-btopen]");
+  if (!t || !t.closest("#backtest")) return;
+  const d = t.dataset;
+  if (t.id === "btNew") return openEditor(null);
+  if (t.id === "btExport") return exportLists(BT.mine.length ? BT.mine : BT.presets, "options-rebound-portfolios.json");
+  if (t.id === "btImport") return $("#btFile").click();
+  if (t.id === "btAddGo") return addTickers($("#btAdd").value);
+  if (t.id === "btSave") return saveEditor();
+  if (t.id === "btCancel") { btState.editing = null; return renderEditor(); }
+  if (t.id === "btClear") { btState.editing.tickers = []; btState.editing.weights = btState.editing.weights ? {} : null; return renderEditor(); }
+  if (t.id === "btEqualW") { const ed = btState.editing; ed.weights = Object.fromEntries(ed.tickers.map((x) => [x, 1 / ed.tickers.length])); return renderEditor(); }
+  if (t.id === "btXlsx" || t.id === "btPdf") {
+    const L = listById(btState.list), res = L && BT.cache.get(listKey(L));
+    if (!res) return btStatus("Run a backtest first.");
+    return t.id === "btXlsx" ? excelFor(L, res) : printReport(L, res);
+  }
+  if (t.id === "cmpAdd") { const first = listById(btState.list) || allLists()[0]; btState.picks.push({ list: first.id, size: btState.size || 20, strat: btState.picks.length ? "equal" : "max_sharpe" }); return renderCompare(); }
+  if (d.cmprm != null) { btState.picks.splice(+d.cmprm, 1); return renderCompare(); }
+  if (d.png) { const url = chartPng(d.png); if (url) { fetch(url).then((r) => r.blob()).then((b) => download(b, `${d.png}.png`)); } return; }
+  if (d.btrm) { const ed = btState.editing; ed.tickers = ed.tickers.filter((x) => x !== d.btrm); if (ed.weights) delete ed.weights[d.btrm]; return renderEditor(); }
+  if (d.btedit) return openEditor(listById(d.btedit));
+  if (d.btdup) { const src = listById(d.btdup); return openEditor({ ...src, id: null, preset: false, name: `${src.name} (copy)`.slice(0, 60) }); }
+  if (d.btdel) {
+    const l = listById(d.btdel);
+    if (l && confirm(`Delete "${l.name}"? This can't be undone (export first to keep a copy).`)) {
+      BT.mine = BT.mine.filter((x) => x.id !== l.id); saveMine();
+      btState.picks = btState.picks.filter((p) => p.list !== l.id);
+      if (btState.list === l.id) btState.list = null;
+      renderBacktest();
+    }
+    return;
+  }
+  if (d.btopen && !e.target.closest("button")) { btState.list = d.btopen; btState.size = null; return renderBacktest(); }
+  if (t.closest("#btSize")) { btState.size = +d.v; return renderBacktest(); }
 });
+document.addEventListener("change", (e) => {
+  const t = e.target;
+  if (!t.closest || !t.closest("#backtest")) return;
+  if (t.id === "btList") { btState.list = t.value; btState.size = null; renderBacktest(); }
+  else if (t.id === "btHold") { btState.hold = t.value; renderBacktest(); }
+  else if (t.id === "btFile" && t.files[0]) { importFile(t.files[0]); t.value = ""; }
+  else if (t.id === "btUseW") { const ed = btState.editing; ed.weights = t.checked ? Object.fromEntries(ed.tickers.map((x) => [x, 1 / ed.tickers.length])) : null; renderEditor(); }
+  else if (t.dataset.btw) { const v = parseFloat(t.value); const ed = btState.editing; if (isFinite(v) && v >= 0 && v <= 100) ed.weights[t.dataset.btw] = v / 100; renderEditor(); }
+  else if (t.id === "btName") btState.editing.name = t.value.slice(0, 60);
+  else if (t.dataset.cmp != null) {
+    const p = btState.picks[+t.dataset.cmp]; const f = t.dataset.f;
+    p[f] = f === "size" ? +t.value : t.value;
+    renderCompare();
+  }
+});
+document.addEventListener("keydown", (e) => { if (e.target.id === "btAdd" && e.key === "Enter") { e.preventDefault(); addTickers(e.target.value); } });
 
 // ---------------------------------------------------------------- news
 const newsState = { t: "", level: "important", tone: "any" };
@@ -945,7 +1245,6 @@ async function checkForNewData() {
     if (tab === "portfolio") renderPortfolio();
     if (tab === "news") renderNews(true); else state.news = null;
     state.hist = null; if (tab === "market") renderHistory();
-    state.bt = null; if (tab === "backtest") renderBacktest();     // fresh headlines next time the tab opens
   } catch (e) { /* offline or mid-deploy: try again next time */ }
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden && state.index) { showFreshness(); checkForNewData(); } });

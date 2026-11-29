@@ -12,7 +12,7 @@ on:
     - cron: "15 21 * * 1-5"
   push:
     branches: [main]
-    paths: ["watchlist/**", "portfolio/**", "portfolios/**", "site/**", "scanner/**", ".github/workflows/**"]
+    paths: ["watchlist/**", "portfolio/**", "portfolios/**", "universe/**", "site/**", "scanner/**", ".github/workflows/**"]
   workflow_dispatch:
 
 permissions:
@@ -42,14 +42,14 @@ jobs:
           cache-dependency-path: scanner/requirements.txt
       - name: Install packages (locked versions, checked against their hashes; prebuilt wheels only, so no install scripts run)
         run: "pip install --only-binary=:all: --require-hashes -r scanner/requirements.txt"
-      - name: Scan the watchlist, optimize and backtest the portfolios (side by side)
+      - name: Scan the watchlist, optimize the portfolio, publish price history (side by side)
         env:
           SITE_URL: https://options-rebound.github.io
         run: |
-          # the optimizer and the backtester run in the background; if either has a bad day the site still publishes
-          # (the backtest reuses the published result unless the date or a list changed)
+          # the optimizer and the price publisher run in the background; if either has a bad day the site still publishes
+          # (prices come from Yahoo once a day; other runs copy them back from the site). Backtests run in the browser.
           (python scanner/portfolio.py || echo "::warning::portfolio optimizer failed; keeping the site up without it") &
-          (python scanner/backtest.py || echo "::warning::backtest failed; keeping the site up without it") &
+          (python scanner/prices.py || echo "::warning::price history failed; keeping the site up without it") &
           python scanner/scan.py
           wait
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d   # v6.0.0

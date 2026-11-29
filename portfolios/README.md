@@ -1,5 +1,8 @@
 # Backtest lists
 
+Easiest: build and edit portfolios right on the site (Backtest tab → New portfolio); they are saved in your
+browser and can be exported/imported. Files here are an alternative that shows up for everyone as a ready-made list.
+
 Each `.json` file here becomes a list in the site's **Backtest** tab (alongside your holdings and the watchlist):
 
 ```json

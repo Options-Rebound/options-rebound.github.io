@@ -140,13 +140,24 @@
   </section>
   <!-- ======================= BACKTEST ======================= -->
   <section id="backtest" class="view" hidden>
-    <div class="card controls">
-      <div class="ctl"><label>List</label><select id="btList" aria-label="List"></select></div>
-      <div class="ctl"><label>Stocks tested</label><div class="seg" id="btSize"></div></div>
-      <div class="ctl" style="margin-left:auto"><label>Your own lists</label>
-        <a class="btn btn--ghost" id="btEdit" target="_blank" rel="noopener noreferrer">Edit my list on GitHub</a></div>
+    <div class="card">
+      <div class="card__head"><h2>Portfolios</h2><span class="muted small">Yours are saved in this browser · up to 100 stocks each · click one to test it</span>
+        <span class="bt-actions" style="margin-left:auto"><button class="btn" id="btNew">New portfolio</button>
+          <button class="btn btn--ghost" id="btImport">Import</button><button class="btn btn--ghost" id="btExport">Export</button></span>
+        <input type="file" id="btFile" accept="application/json,.json" hidden></div>
+      <div id="btLists" class="bt-lists"></div>
     </div>
-    <div id="btBody"><div class="card empty">Loading the backtest…</div></div>
+    <div class="card" id="btEditor" hidden></div>
+    <datalist id="btTickers"></datalist>
+    <div class="card controls">
+      <div class="ctl"><label>Portfolio</label><select id="btList" aria-label="Portfolio"></select></div>
+      <div class="ctl"><label>Stocks tested</label><div class="seg" id="btSize"></div></div>
+      <div class="ctl" style="margin-left:auto"><label>Download results</label>
+        <span class="bt-actions"><button class="btn btn--ghost" id="btXlsx">Excel</button><button class="btn btn--ghost" id="btPdf">PDF report</button></span></div>
+    </div>
+    <p id="btStatus" class="muted small" role="status" aria-live="polite"></p>
+    <div id="btBody"></div>
+    <div class="card" id="btCompare"></div>
   </section>
 
   <!-- ======================= NEWS ======================= -->
@@ -164,6 +175,8 @@
       Tone is read from the headline's wording, so treat it as a hint. Not investment advice.</p>
   </section>
 </main>
+<div id="report" class="report" hidden></div>
+<script src="xlsx-lite.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

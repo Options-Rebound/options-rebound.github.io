@@ -27,13 +27,20 @@ price check** (implied vol vs the stock's own history; true IV rank once 60 days
 (`scanner/earnings.py`: usual earnings-day move vs the move options price in, with ordinary volatility removed).
 
 ## Backtest
-`scanner/backtest.py` tests lists of up to 100 stocks (your holdings, the watchlist, and any `portfolios/*.json`) at
-20/40/60/80/100 names. Walk-forward: every quarter each strategy picks weights from the previous 2 years only, holds
-them (drifting) until the next quarter, pays 0.10% on turnover. Strategies: your weights, equal weight, inverse
-volatility, min volatility, max Sharpe, max Sortino, min CVaR (linear program), max Calmar, and Monte Carlo resampled
-max Sharpe. Metrics (out of sample): annual return, volatility, Sharpe, Sortino, Calmar, max drawdown, VaR/CVaR 95%,
-beta, alpha, HHI, effective N, Omega, pain ratio, skewness, excess kurtosis, turnover. Runs in parallel processes,
-once a day or when a list changes. A list picked today carries hindsight bias; compare strategies with each other.
+Runs **in your browser** (`site/bt-worker.js`, a Web Worker) on 10 years of daily prices the scanner publishes for
+the S&P 500, Nasdaq-100, your holdings, watchlist and `portfolios/*.json` lists (`scanner/prices.py` → `data/px/`,
+one small file per stock, fetched only for the stocks you test). On the Backtest tab you can create, edit, duplicate
+and delete portfolios of up to 100 stocks (with optional weights), saved in your browser and exportable/importable
+as JSON, test them at 20/40/60/80/100 names, compare up to 4 portfolio × strategy picks, and download results as
+Excel (`site/xlsx-lite.js`, no third-party code), a PDF report (the browser's Save as PDF) or chart PNGs.
+
+Walk-forward: every quarter each strategy picks weights from the previous 2 years only, holds them (drifting) until
+the next quarter, pays 0.10% on turnover. Strategies: your weights, equal weight, inverse volatility, min volatility,
+max Sharpe, max Sortino, min CVaR, max Calmar, Monte Carlo resampled max Sharpe. Metrics (out of sample): annual
+return, volatility, Sharpe, Sortino, Calmar, max drawdown, VaR/CVaR 95%, beta, alpha, HHI, effective N, Omega, pain
+ratio, skewness, excess kurtosis, turnover. `scanner/backtest.py` is the Python reference implementation the browser
+engine was checked against (identical results for 6 strategies; within a few hundredths of Sharpe for the 3 that use
+iterative or random solvers). A list picked today carries hindsight bias; compare strategies with each other.
 
 ## Market mood
 Our own fear/greed gauge, in the spirit of CNN's Fear & Greed Index (similar direction, not the same numbers).
