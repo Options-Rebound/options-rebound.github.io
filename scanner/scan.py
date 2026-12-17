@@ -273,6 +273,44 @@ def mood(spy_max, vix, pc_today, pc_by_day):
     }
 
 
+OUTAGE_PAUSE = 45      # seconds to wait before retrying when Yahoo is rate-limiting (HTTP 429 / "Invalid Crumb")
+STALE_HOURS = 3        # market hours without an update before a failed run is reported (an email is sent)
+
+
+def hours_behind(url, now=None):
+    """Market hours since the live site last updated: nights and the time before today's open don't count."""
+    now = now or datetime.now(timezone.utc)
+    try:
+        with urllib.request.urlopen(url.rstrip("/") + "/data/index.json", timeout=20) as f:
+            updated = datetime.fromisoformat(json.load(f)["updated"])
+    except Exception:
+        return None
+    opened = now.replace(hour=13, minute=30, second=0, microsecond=0)      # 9:30 AM New York in summer; covers winter too
+    return max(0.0, (now - max(updated, opened)).total_seconds() / 3600)
+
+
+def keep_last_update(site_url, why, now=None):
+    """Yahoo didn't answer. If the live site is recent, leave it as is and end quietly (no failure email);
+    the next run, minutes later, tries again. Only a long outage fails the run, so it gets noticed."""
+    behind = hours_behind(site_url, now) if site_url else None
+    if behind is not None and behind < STALE_HOURS:
+        print(f"::warning::{why}. The site keeps its last update and the next run tries again.")
+        out = os.environ.get("GITHUB_OUTPUT")
+        if out:
+            with open(out, "a") as f:
+                f.write("publish=false\n")
+        return 0
+    print(f"::error::{why}, and the site hasn't updated for "
+          f"{'an unknown time' if behind is None else f'{behind:.1f} market hours'}.")
+    return 1
+
+
+def flaky(failed, tickers):
+    """Stocks that failed for a reason a busy data source causes (not a bad ticker symbol)."""
+    return [f["ticker"] for f in failed if f["ticker"] in tickers and
+            (f["error"].startswith("couldn't be downloaded") or f["error"] == "has no listed options")]
+
+
 def previous_history(url):
     if not url:
         return []
@@ -296,7 +334,10 @@ def main():
     os.makedirs(os.path.join(a.out, "chains"), exist_ok=True)
     t0 = time.time()
 
-    spy_closes = closes("SPY", "max")                       # needed first: every stock's beta uses it
+    try:
+        spy_closes = closes("SPY", "max")                   # needed first: every stock's beta uses it
+    except Exception as e:
+        return keep_last_update(a.site_url, f"Yahoo Finance didn't answer ({type(e).__name__})")
     summaries = []
     failed = [{"ticker": n, "error": "isn't a valid ticker symbol"} for n in bad_names]
 
@@ -310,7 +351,19 @@ def main():
 
     with ThreadPoolExecutor(max_workers=TICKER_WORKERS + 1) as pool:
         mkt_future = pool.submit(market, previous_history(a.site_url), spy_closes)   # market data alongside the stocks
-        for tk, res, err in pool.map(job, tickers):
+        results = list(pool.map(job, tickers))
+        busy = flaky([{"ticker": tk, "error": err} for tk, _, err in results if err], tickers)
+        if len(busy) > len(tickers) / 2:                  # most stocks failed at once: Yahoo is rate-limiting, not the stocks
+            print(f"  {len(busy)} of {len(tickers)} stocks failed at once; Yahoo looks busy. Retrying in {OUTAGE_PAUSE}s",
+                  file=sys.stderr)
+            time.sleep(OUTAGE_PAUSE)
+            again = dict((tk, (tk, res, err)) for tk, res, err in pool.map(job, busy))
+            results = [again.get(tk, (tk, res, err)) for tk, res, err in results]
+            still = sum(1 for tk in busy if again[tk][2])
+            if still > len(tickers) / 2:                  # say what it really was, not "no listed options"
+                results = [(tk, res, "couldn't be downloaded this time (Yahoo was busy); it will retry next update")
+                           if err and tk in busy else (tk, res, err) for tk, res, err in results]
+        for tk, res, err in results:
             if err:
                 failed.append({"ticker": tk, "error": err})
                 print(f"  ✗ {tk}: {err}", file=sys.stderr)
@@ -321,7 +374,12 @@ def main():
                 json.dump(detail, f, separators=(",", ":"))
             print(f"  {tk:6} {summary['below_ath']:+.0%} vs ATH  {summary['expirations']:3} expirations  {summary['contracts']:5} contracts")
 
-        mkt = mkt_future.result()
+        try:
+            mkt = mkt_future.result()
+        except Exception as e:
+            return keep_last_update(a.site_url, f"Yahoo Finance didn't send the market data ({type(e).__name__})")
+    if not summaries:                                       # nothing came through: don't publish an empty site
+        return keep_last_update(a.site_url, f"Yahoo Finance didn't send any of the {len(tickers)} stocks")
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
     today = date.today().isoformat()
 
@@ -384,7 +442,7 @@ def main():
     save("index.json", {"updated": stamp, "stocks": sorted(summaries, key=lambda s_: s_["below_ath"]), "failed": failed,
                         "seconds": round(time.time() - t0)})      # written last: the page polls it to spot a new update
     print(f"{len(summaries)} stocks, {len(failed)} failed, {time.time() - t0:.0f}s")
-    return 0 if summaries else 1
+    return 0
 
 
 if __name__ == "__main__":

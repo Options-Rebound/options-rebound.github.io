@@ -43,6 +43,7 @@ jobs:
       - name: Install packages (locked versions, checked against their hashes; prebuilt wheels only, so no install scripts run)
         run: "pip install --only-binary=:all: --require-hashes -r scanner/requirements.txt"
       - name: Scan the watchlist, optimize the portfolio, publish price history (side by side)
+        id: scan
         env:
           SITE_URL: https://options-rebound.github.io
         run: |
@@ -50,18 +51,23 @@ jobs:
           # (prices come from Yahoo once a day; other runs copy them back from the site). Backtests run in the browser.
           (python scanner/portfolio.py || echo "::warning::portfolio optimizer failed; keeping the site up without it") &
           (python scanner/prices.py || echo "::warning::price history failed; keeping the site up without it") &
-          python scanner/scan.py
+          # if Yahoo is rate-limiting, scan.py retries, then (if the site is recent) says publish=false and ends OK
+          status=0; python scanner/scan.py || status=$?
           wait
+          exit $status
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d   # v6.0.0
+        if: steps.scan.outputs.publish != 'false'
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9   # v5.0.0
+        if: steps.scan.outputs.publish != 'false'
         with:
           path: site
       - id: deploy
+        if: steps.scan.outputs.publish != 'false'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346   # v5.0.1
         continue-on-error: true          # GitHub sometimes can't see the just-uploaded files for a moment
       - name: Wait, then retry publishing once
-        if: steps.deploy.outcome == 'failure'
+        if: steps.scan.outputs.publish != 'false' && steps.deploy.outcome == 'failure'
         run: sleep 20
       - id: deploy_retry
-        if: steps.deploy.outcome == 'failure'
+        if: steps.scan.outputs.publish != 'false' && steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346   # v5.0.1
