@@ -1,0 +1,6 @@
+# Weekly pull requests to update the pinned GitHub Actions in the runner.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
